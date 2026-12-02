@@ -137,6 +137,6 @@ All commits are on `main` of `zakariaalammithu/NxtSend` (pushed with the v2 depl
 | `084070d2da70ac31b179a0375001a1a92b7e51aa` | fix(workflows): atomic job claiming, transactional step replace, server pagination, inbox/analytics fixes |
 | `339b441090d4a66ce85c8f9a229a05e4987b0987` | fix(team-billing): real workspace/team/admin, billing and marketing truth |
 | `80a0a1b4ecbfe783d3f94dc7307cc56bcc45b30d` | fix(platform): SSRF guard, CSP, adapter probes, draft/launch endpoints, CI, marketplace copy |
-| `docs` commit (hash in the push verification below) | docs: setup guide, final readiness report, issue inventory, audit record |
+| `71104085cf49ffb375e2023314fca9f8bf691f60` | docs: setup guide, final readiness report, issue inventory, audit record |
 
-Remote HEAD after push: (filled at push time — `git ls-remote` / `git rev-parse origin/main` must equal the docs commit above).
+Remote HEAD verified after pushing: `71104085cf49ffb375e2023314fca9f8bf691f60` (`git ls-remote origin main` = local HEAD, 2026-12-03). All six commits above are on `main` of `zakariaalammithu/NxtSend`.

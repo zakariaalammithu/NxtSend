@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   DEFAULT_WARMUP_LIMITS,
+  LINKEDIN_SOURCE_DEFS,
   WARMUP_LIMIT_ROWS,
   maxPeopleForSource,
   validateLinkedinSource,
@@ -159,5 +160,17 @@ describe("audienceSourceLabel", () => {
     expect(audienceSourceLabel("my_network")).toBe("CSV file · My Network");
     expect(audienceSourceLabel("linkedin_search")).toBe("LinkedIn Search");
     expect(audienceSourceLabel("group_members")).toBe("Group members");
+  });
+});
+
+describe("LINKEDIN_SOURCE_DEFS — LNK-16 honesty", () => {
+  it("every LinkedIn source definition says collection needs a provider and none is connected", () => {
+    const defs = Object.values(LINKEDIN_SOURCE_DEFS);
+    expect(defs).toHaveLength(4);
+    for (const def of defs) {
+      expect(def.instructions).toContain("needs an authorized provider");
+      expect(def.instructions).toContain("none is connected");
+      expect(def.instructions).toContain("no contacts are collected");
+    }
   });
 });

@@ -20,8 +20,11 @@ import {
   NotConfiguredLinkedInAdapter,
   describeLinkedInProvider,
   getLinkedInProviderState,
+  getLinkedInProviderStateWithMode,
   isLinkedInCredentialsPresent,
 } from "../index";
+import { LINKEDIN_STEP_TYPES } from "../activity";
+import type { LinkedInCapability } from "../types";
 import {
   accountHealthActionHref,
   accountHealthView,
@@ -54,6 +57,18 @@ describe("LinkedIn provider state derivation", () => {
   it("is demo in Demo Mode regardless of env", () => {
     expect(getLinkedInProviderState(REAL_ENV, "demo")).toBe("demo");
     expect(getLinkedInProviderState({}, "demo")).toBe("demo");
+  });
+
+  it("LNK-17: the with-mode shape never reports demo as a connection state", () => {
+    expect(getLinkedInProviderStateWithMode(REAL_ENV, "demo")).toEqual({
+      state: "configuration_required",
+      mode: "demo",
+    });
+    expect(getLinkedInProviderStateWithMode({}, "supabase")).toEqual({
+      state: "configuration_required",
+      mode: "supabase",
+    });
+    expect(describeLinkedInProvider(REAL_ENV, "demo").mode).toBe("demo");
   });
 
   it("is Configuration Required live with nothing set", () => {
@@ -129,6 +144,28 @@ describe("NotConfiguredLinkedInAdapter", () => {
     });
     expect(req.ok).toBe(false);
     if (!req.ok) expect(req.code).toBe("provider_not_configured");
+  });
+
+  it("LNK-05: reports no capabilities — every step type has a flag, all false", () => {
+    const adapter = new NotConfiguredLinkedInAdapter({ mode: "supabase", env: {} });
+    const caps = adapter.getCapabilities();
+    for (const stepType of LINKEDIN_STEP_TYPES) {
+      expect(stepType in caps).toBe(true);
+      expect(caps[stepType as LinkedInCapability]).toBe(false);
+    }
+  });
+
+  it("LNK-05: like / view / endorse refuse like every other action", async () => {
+    const adapter = new NotConfiguredLinkedInAdapter({ mode: "supabase", env: {} });
+    for (const call of [
+      adapter.likePost({ accountId: "acc_1", leadId: "lead_1", postUrl: "https://linkedin.com/posts/1" }),
+      adapter.viewProfile({ accountId: "acc_1", leadId: "lead_1" }),
+      adapter.endorseSkills({ accountId: "acc_1", leadId: "lead_1", skills: ["Sales"] }),
+    ]) {
+      const result = await call;
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe("provider_not_configured");
+    }
   });
 
   it("health is the stored record, explicitly not a live check", async () => {
@@ -245,11 +282,13 @@ describe("LinkedIn page derivations", () => {
       execution({ id: "e3", status: "failed" }),
       execution({ id: "e4", status: "sent" }),
       execution({ id: "e5", channel: "email", status: "sent" }),
+      execution({ id: "e6", status: "blocked" }),
     ]);
     expect(summary).toEqual({
-      total: 4,
+      total: 5,
       sent: 1,
       skipped: 2,
+      blocked: 1,
       failed: 1,
       stopped: 0,
       executed: 0,
@@ -319,13 +358,31 @@ describe("LinkedIn page derivations", () => {
 // ── Account health presentation ───────────────────────────────────────────
 
 describe("accountHealthView", () => {
-  const base = { last_sync_at: null, last_error: null };
+  const base = { last_sync_at: null, last_error: null, provider_account_id: null };
 
-  it("ok → Authorized, no action", () => {
-    const v = accountHealthView({ ...base, auth_status: "ok" });
+  it("ok + a provider sync → Authorized, no action", () => {
+    const v = accountHealthView({
+      ...base,
+      auth_status: "ok",
+      last_sync_at: "2026-02-01T10:00:00.000Z",
+      provider_account_id: "prov_42",
+    });
     expect(v.label).toBe("Authorized");
     expect(v.tone).toBe("ok");
     expect(v.action).toBe("none");
+  });
+
+  it("LNK-08: ok with NO provider sync → Not verified, never Authorized", () => {
+    const v = accountHealthView({ ...base, auth_status: "ok" });
+    expect(v.label).toBe("Not verified");
+    expect(v.action).toBe("review");
+    // A sync timestamp alone (no provider account id) is not enough.
+    const half = accountHealthView({
+      ...base,
+      auth_status: "ok",
+      last_sync_at: "2026-02-01T10:00:00.000Z",
+    });
+    expect(half.label).toBe("Not verified");
   });
 
   it("needs_reconnect / expired → Reconnect action", () => {
@@ -342,6 +399,7 @@ describe("accountHealthView", () => {
       auth_status: "error",
       last_sync_at: null,
       last_error: "Provider said: token revoked",
+      provider_account_id: null,
     });
     expect(v.action).toBe("review");
     expect(v.tone).toBe("error");

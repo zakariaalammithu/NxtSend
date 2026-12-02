@@ -59,9 +59,14 @@ import {
   type WarmupTransition,
   type WarmupUsageCounts,
 } from "@/lib/linkedin/warmup";
-import { countDemoLinkedInActions } from "@/lib/executor/demo-executions";
+import {
+  countDemoLinkedInActions,
+  loadDemoExecutions,
+} from "@/lib/executor/demo-executions";
 import type { TemplateVariables } from "@/lib/ai/prompt";
 import { createClient } from "@/lib/supabase/client";
+import { enforcePlanLimit } from "@/lib/billing/limits";
+import { resolveWorkspaceEntitlement } from "@/lib/billing/entitlement";
 import { generateId } from "@/lib/utils";
 import { getDataMode, type DataMode } from "./mode";
 import { loadDemoCollection, saveDemoCollection } from "./demo-store";
@@ -140,14 +145,31 @@ export interface AccountsRepository {
    * at `dayStartIso`) — THE counter the executor's warm-up gate and
    * the Accounts panel share, so the panel can never disagree with
    * the gate. Live backend: execution rows with status 'sent'
-   * attributed to the account. Demo backend: today's dispatch
-   * ATTEMPTS (see countDemoLinkedInActions — demo-only semantics).
+   * attributed to the account — labelled "sends (live)".
+   * Demo backend: today's dispatch ATTEMPTS (see
+   * countDemoLinkedInActions — demo-only semantics) — labelled
+   * "attempts (demo)" (LNK-02/LNK-07). Never let demo counts leak
+   * into live semantics.
    */
   countLinkedInActionsToday(
     workspaceId: string,
     accountId: string,
     dayStartIso: string
   ): Promise<WarmupUsageCounts>;
+  /**
+   * The account's counted REAL LinkedIn sends, all time (LNK-06) —
+   * the lazy warm-up graduation gate, shared by the executor and the
+   * Accounts panel so the panel can never graduate an account the
+   * executor would keep warming. Live: execution rows with status
+   * 'sent'. Demo: dispatched demo sends (status sent/simulated) —
+   * the only graduation evidence demo can ever produce. A read
+   * failure reads as 0 (fail-closed: no graduation without evidence
+   * of a real send).
+   */
+  countLinkedInSentTotal(
+    workspaceId: string,
+    accountId: string
+  ): Promise<number>;
 }
 
 // ============================================================================
@@ -494,6 +516,23 @@ class DemoAccountsRepository implements AccountsRepository {
     // the demo workspace + account + UTC day.
     return countDemoLinkedInActions(accountId, dayStartIso);
   }
+
+  async countLinkedInSentTotal(
+    _workspaceId: string,
+    accountId: string
+  ): Promise<number> {
+    // LNK-06 (demo): mirror the demo executor store — dispatched
+    // demo sends (status sent/simulated) for the account, all time.
+    let count = 0;
+    for (const record of loadDemoExecutions()) {
+      if (record.workspace_id !== DEMO_WORKSPACE_ID) continue;
+      if (record.account_id !== accountId) continue;
+      if (record.channel !== "linkedin") continue;
+      if (record.status !== "sent" && record.status !== "simulated") continue;
+      count++;
+    }
+    return count;
+  }
 }
 
 // ============================================================================
@@ -624,6 +663,24 @@ class SupabaseAccountsRepository implements AccountsRepository {
     workspaceId: string,
     input: CreateAccountInput
   ): Promise<ConnectedAccount> {
+    // SEC-15: plan quota is enforced server-side before the insert —
+    // a free workspace cannot connect a 2nd account. The effective
+    // plan comes from the subscription row (never workspaces.plan).
+    const supabase = this.client();
+    await enforcePlanLimit({
+      metric: "accounts",
+      additional: 1,
+      resolvePlan: async () =>
+        (await resolveWorkspaceEntitlement(supabase, workspaceId)).plan,
+      countUsed: async () => {
+        const { count, error } = await supabase
+          .from("connected_accounts")
+          .select("id", { count: "exact", head: true })
+          .eq("workspace_id", workspaceId);
+        if (error) throw new Error(`Failed to check account quota: ${error.message}`);
+        return count ?? 0;
+      },
+    });
     const { data, error } = await this.client()
       .from("connected_accounts")
       .insert({
@@ -756,6 +813,28 @@ class SupabaseAccountsRepository implements AccountsRepository {
       return counts;
     }
     return counts;
+  }
+
+  async countLinkedInSentTotal(
+    workspaceId: string,
+    accountId: string
+  ): Promise<number> {
+    // LNK-06 (live): counted REAL sends only (status 'sent', all
+    // time). A query failure reads as 0 (fail-closed: no graduation
+    // without evidence of a real send).
+    try {
+      const { count, error } = await this.client()
+        .from("campaign_step_executions")
+        .select("id", { count: "exact", head: true })
+        .eq("workspace_id", workspaceId)
+        .eq("account_id", accountId)
+        .eq("channel", "linkedin")
+        .eq("status", "sent");
+      if (error || count === null) return 0;
+      return count;
+    } catch {
+      return 0;
+    }
   }
 }
 

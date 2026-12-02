@@ -57,13 +57,24 @@ export interface LinkedinSourceDef {
   examples: Array<{ label: string; url: string }>;
 }
 
+/**
+ * LNK-16: every LinkedIn source definition states the honest
+ * capability — the link only DEFINES the audience for the campaign.
+ * Collecting people from LinkedIn needs an authorized provider and
+ * NxtSend has none connected, so no contacts are collected from the
+ * link today; the definition is saved with the campaign for when a
+ * provider is connected. Nothing here promises collection.
+ */
+const LINKEDIN_COLLECTION_NOTE =
+  " Collecting people from LinkedIn needs an authorized provider — none is connected, so no contacts are collected from this link today. The definition is saved with the campaign for when a provider is connected.";
+
 export const LINKEDIN_SOURCE_DEFS: Record<LinkedinSourceType, LinkedinSourceDef> = {
   linkedin_search: {
     type: "linkedin_search",
     tabLabel: "LinkedIn Search",
     heading: "Find people",
     instructions:
-      "Find people you want to reach in LinkedIn search, in Sales Navigator or in LinkedIn Recruiter and insert the link to your search results below. Check examples of these links on the right.",
+      "Find people you want to reach in LinkedIn search, in Sales Navigator or in LinkedIn Recruiter and insert the link to your search results below. Check examples of these links on the right." + LINKEDIN_COLLECTION_NOTE,
     urlLabel: "Search results link",
     urlPlaceholder: "Enter Search, Sales Navigator URL or LinkedIn Recruiter URL",
     maxNote: "Max contacts: LinkedIn Basic Search - 1000, Sales Navigator - 2500",
@@ -79,7 +90,7 @@ export const LINKEDIN_SOURCE_DEFS: Record<LinkedinSourceType, LinkedinSourceDef>
     tabLabel: "Post engagement",
     heading: "Reach people who engaged with a post",
     instructions:
-      "Paste the link to a LinkedIn post below. People who liked or commented on the post are the audience for this campaign. Check an example of the link on the right.",
+      "Paste the link to a LinkedIn post below. People who liked or commented on the post are the audience for this campaign. Check an example of the link on the right." + LINKEDIN_COLLECTION_NOTE,
     urlLabel: "Post link",
     urlPlaceholder: "Enter LinkedIn post URL",
     maxNote: "Note: the more people the longer the wait",
@@ -92,7 +103,7 @@ export const LINKEDIN_SOURCE_DEFS: Record<LinkedinSourceType, LinkedinSourceDef>
     tabLabel: "Event attendees",
     heading: "Reach event attendees",
     instructions:
-      "Paste the link to a LinkedIn event below. People who registered for the event are the audience for this campaign. Check an example of the link on the right.",
+      "Paste the link to a LinkedIn event below. People who registered for the event are the audience for this campaign. Check an example of the link on the right." + LINKEDIN_COLLECTION_NOTE,
     urlLabel: "Event link",
     urlPlaceholder: "Enter LinkedIn event URL",
     maxNote: "Note: the more people the longer the wait",
@@ -105,7 +116,7 @@ export const LINKEDIN_SOURCE_DEFS: Record<LinkedinSourceType, LinkedinSourceDef>
     tabLabel: "Group members",
     heading: "Reach group members",
     instructions:
-      "Paste the link to a LinkedIn group below. Members of the group are the audience for this campaign. Check an example of the link on the right.",
+      "Paste the link to a LinkedIn group below. Members of the group are the audience for this campaign. Check an example of the link on the right." + LINKEDIN_COLLECTION_NOTE,
     urlLabel: "Group link",
     urlPlaceholder: "Enter LinkedIn group URL",
     maxNote: "Note: the more people the longer the wait",

@@ -31,6 +31,12 @@ import type {
   SendEmailResult,
 } from "@/lib/email/types";
 import type { ProviderState } from "@/lib/env";
+import type {
+  LinkedInActionResult,
+  LinkedInCapabilities,
+  LinkedInEngagementInput,
+  LinkedInProviderAdapter,
+} from "@/lib/linkedin";
 import {
   defaultSafetySettings,
   type SafetySettings,
@@ -328,8 +334,83 @@ function setup(opts: {
   return { store, adapter: new FakeAdapter() };
 }
 
-const run = (store: FakeStore, adapter: FakeAdapter, now: Date = NOW) =>
-  executeDueSteps({ store, adapter, now }, { workspaceId: WS });
+
+/** Fake CONNECTED LinkedIn adapter (LNK-01): connection requests +
+ *  messages dispatch with a provider id; like / view / endorse have
+ *  no capability (LNK-05). */
+class FakeLinkedInAdapter implements LinkedInProviderAdapter {
+  readonly provider = "fake-linkedin";
+  readonly providerLabel = "Fake LinkedIn (test)";
+  state: ProviderState = "connected";
+  calls: Array<{ kind: string; input: unknown }> = [];
+  getState(): ProviderState {
+    return this.state;
+  }
+  getCapabilities(): LinkedInCapabilities {
+    return {
+      connection_request: true,
+      linkedin_message: true,
+      like_post: false,
+      view_profile: false,
+      endorse_skills: false,
+    };
+  }
+  private ok(): LinkedInActionResult {
+    return {
+      ok: true,
+      providerMessageId: "li_msg_1",
+      message: "LinkedIn action accepted by provider (message ID li_msg_1).",
+    };
+  }
+  private refusal(): LinkedInActionResult {
+    return {
+      ok: false,
+      state: "configuration_required",
+      code: "provider_not_configured",
+      message: "This LinkedIn action has no provider implementation yet.",
+    };
+  }
+  async sendMessage(input: unknown) {
+    this.calls.push({ kind: "message", input });
+    return this.ok();
+  }
+  async sendConnectionRequest(input: unknown) {
+    this.calls.push({ kind: "connection_request", input });
+    return this.ok();
+  }
+  async likePost(_input: LinkedInEngagementInput) {
+    return this.refusal();
+  }
+  async viewProfile(_input: LinkedInEngagementInput) {
+    return this.refusal();
+  }
+  async endorseSkills(_input: LinkedInEngagementInput) {
+    return this.refusal();
+  }
+  async getAccountHealth(account: {
+    id: string;
+    auth_status: "ok" | "needs_reconnect" | "expired" | "error" | "not_connected";
+    last_sync_at: string | null;
+    last_error: string | null;
+  }) {
+    return {
+      accountId: account.id,
+      authStatus: account.auth_status,
+      lastSyncAt: account.last_sync_at,
+      lastError: account.last_error,
+      verifiedLive: true,
+      detail: "Fake provider health.",
+    };
+  }
+}
+
+const run = (
+  store: FakeStore,
+  adapter: FakeAdapter,
+  now: Date = NOW,
+  linkedinAdapter: LinkedInProviderAdapter = new FakeLinkedInAdapter()
+) =>
+  executeDueSteps({ store, adapter, linkedinAdapter, now }, { workspaceId: WS });
 
 describe("effectiveConnectionCap", () => {
   it("is the min of the two caps; a missing account cap leaves the workspace cap", () => {
@@ -390,6 +471,33 @@ describe("isWithinWorkingWindow", () => {
       "09:00–18:00, Mon, Tue, Wed, Thu, Fri"
     );
   });
+
+  // WF-16: the window is read in the workspace timezone. Monday
+  // 2026-10-19: 04:00 UTC is 10:00 in Asia/Dhaka (UTC+6, inside
+  // 09:00–18:00) and 12:00 UTC is 18:00 in Dhaka (outside, end
+  // exclusive). The same instants are outside/inside in UTC.
+  it("reads the window in the workspace timezone", () => {
+    const dhaka = settings({ timezone: "Asia/Dhaka" });
+    expect(isWithinWorkingWindow(new Date("2026-10-19T04:00:00.000Z"), dhaka)).toBe(true);
+    expect(isWithinWorkingWindow(new Date("2026-10-19T12:00:00.000Z"), dhaka)).toBe(false);
+    expect(isWithinWorkingWindow(new Date("2026-10-19T02:59:00.000Z"), dhaka)).toBe(false);
+    expect(isWithinWorkingWindow(new Date("2026-10-19T04:00:00.000Z"), DEFAULTS)).toBe(false);
+    expect(isWithinWorkingWindow(new Date("2026-10-19T12:00:00.000Z"), DEFAULTS)).toBe(true);
+  });
+
+  it("labels a non-UTC zone in the description", () => {
+    expect(describeWorkingWindow(settings({ timezone: "Asia/Dhaka" }))).toBe(
+      "09:00–18:00, Mon, Tue, Wed, Thu, Fri (Asia/Dhaka)"
+    );
+    expect(describeWorkingWindow(DEFAULTS)).not.toContain("(");
+  });
+
+  it("falls back to UTC for an unknown timezone", () => {
+    const bad = settings({ timezone: "Not/AZone" });
+    expect(isWithinWorkingWindow(NOW, bad)).toBe(
+      isWithinWorkingWindow(NOW, DEFAULTS)
+    );
+  });
 });
 
 describe("evaluateSafetyGate", () => {
@@ -440,7 +548,7 @@ describe("safety gate in the executor", () => {
     });
     const summary = await run(store, adapter);
 
-    expect(summary.skippedLinkedIn).toBe(2);
+    expect(summary.sent).toBe(2);
     expect(summary.safetyDeferred).toBe(2);
     expect(store.claimInputs).toHaveLength(2);
     // Deferred enrollments never advanced — their steps stay due.
@@ -468,7 +576,7 @@ describe("safety gate in the executor", () => {
       warmupState: warmingState(),
     });
     const summary = await run(store, adapter);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(1);
     expect(summary.safetyDeferred).toBe(1);
     const deferral = store.activities.find(
       (a) => a.action === "step_deferred_safety"
@@ -485,7 +593,7 @@ describe("safety gate in the executor", () => {
     await run(store, adapter);
     const second = await run(store, adapter);
     expect(second.safetyDeferred).toBe(2);
-    expect(second.skippedLinkedIn).toBe(0);
+    expect(second.sent).toBe(0);
     expect(store.claimInputs).toHaveLength(2);
   });
 
@@ -507,25 +615,25 @@ describe("safety gate in the executor", () => {
     expect(messageSummary.skippedLinkedIn).toBe(0);
   });
 
-  it("in-window steps under the cap are still recorded skipped, never sent", async () => {
+  it("in-window steps under the cap dispatch through the connected adapter", async () => {
     const { store, adapter } = setup({});
     const summary = await run(store, adapter);
     expect(summary.safetyDeferred).toBe(0);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(1);
     const record = Array.from(store.claims.values())[0];
-    expect(record.status).toBe("skipped");
-    expect(record.detail).toContain("NOT sent");
+    expect(record.status).toBe("sent");
+    expect(record.provider_message_id).toBe("li_msg_1");
   });
 
   it("no safety settings row reads as the defaults", async () => {
     const { store, adapter } = setup({ safety: null });
     const outside = await run(store, adapter, MONDAY_07);
     expect(outside.safetyDeferred).toBe(1);
-    expect(outside.skippedLinkedIn).toBe(0);
+    expect(outside.sent).toBe(0);
 
     const inside = await run(store, adapter, NOW);
     expect(inside.safetyDeferred).toBe(0);
-    expect(inside.skippedLinkedIn).toBe(1);
+    expect(inside.sent).toBe(1);
   });
 
   it("a store without the safety surface leaves LinkedIn behaviour untouched", async () => {
@@ -534,7 +642,7 @@ describe("safety gate in the executor", () => {
     (store as unknown as Record<string, unknown>).countLinkedInConnectionsToday = undefined;
     const summary = await run(store, adapter, MONDAY_07);
     expect(summary.safetyDeferred).toBe(0);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(1);
   });
 
   it("ramp-up off skips warm-up gating (the safety cap + window still apply)", async () => {
@@ -547,7 +655,7 @@ describe("safety gate in the executor", () => {
     const gatedSummary = await run(gated.store, gated.adapter);
     expect(gatedSummary.warmupDeferred).toBe(1);
     expect(gatedSummary.safetyDeferred).toBe(0);
-    expect(gatedSummary.skippedLinkedIn).toBe(0);
+    expect(gatedSummary.sent).toBe(0);
 
     const rampOff = setup({
       safety: settings({ ramp_up_enabled: false }),
@@ -557,7 +665,8 @@ describe("safety gate in the executor", () => {
     const offSummary = await run(rampOff.store, rampOff.adapter);
     expect(offSummary.warmupDeferred).toBe(0);
     expect(offSummary.safetyDeferred).toBe(0);
-    // Still recorded skipped — ramp-up off never sends anything.
-    expect(offSummary.skippedLinkedIn).toBe(1);
+    // Ramp-up off never gates — the step dispatches through the
+    // connected adapter.
+    expect(offSummary.sent).toBe(1);
   });
 });

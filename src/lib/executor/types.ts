@@ -9,11 +9,13 @@
  *
  * Honesty rules baked into the model:
  *  - A step outcome of "sent" exists ONLY with a provider message ID
- *    returned by the email adapter (the adapter enforces suppression
- *    before any provider call and fails closed).
- *  - LinkedIn steps are NEVER sent or simulated-as-sent: they are
- *    recorded "skipped" because no authorized LinkedIn provider is
- *    integrated.
+ *    returned by a provider adapter (the email adapter enforces
+ *    suppression before any provider call and fails closed; the
+ *    LinkedIn adapter dispatches only when its state is "connected").
+ *  - LinkedIn steps with no connected provider are BLOCKED: no
+ *    claim, no execution row, no advance, no counter touch — the
+ *    step stays due and the scan records one aggregated
+ *    `step_blocked_provider` activity entry per campaign.
  *  - In Demo Mode every record is flagged `simulated`.
  */
 
@@ -42,7 +44,16 @@ export type StepExecutionStatus =
   | "skipped"
   | "stopped"
   | "executed"
-  | "failed";
+  | "failed"
+  /**
+   * LNK-01/LNK-18: a step held because its provider is unavailable
+   * (or the action has no adapter capability). "blocked" is a
+   * first-class status in the type system and in migration 039's
+   * CHECK constraint — it is recorded on execution rows only when a
+   * provider dispatch was attempted and refused; the no-provider
+   * blocked path in the executor writes NO execution row at all.
+   */
+  | "blocked";
 
 export interface ExecutorEnrollment {
   id: string;
@@ -61,6 +72,13 @@ export interface ExecutorCampaign {
   name: string;
   type: CampaignType;
   status: string;
+  /**
+   * WF-17: scheduled start (migration 041). The executor skips the
+   * campaign while this is in the future, even when status is
+   * already "active" (rows created before the `scheduled` status
+   * existed, or activated early by hand).
+   */
+  scheduled_start_at?: string | null;
   /**
    * The campaign's connected accounts (migration 011). Optional so
    * older fakes keep compiling — both real stores always set them.
@@ -122,6 +140,17 @@ export interface LeadSignals {
    * the address is not suppressed.
    */
   suppressionReason: string | null;
+}
+
+/**
+ * WF-14: scope for reply detection — the enrollment's campaign, and
+ * the channel of the step being decided where meaningful. A reply to
+ * ANOTHER campaign (or on another channel) must not stop this
+ * enrollment's sequence.
+ */
+export interface LeadSignalScope {
+  campaignId?: string;
+  channel?: "email" | "linkedin";
 }
 
 /**
@@ -213,13 +242,48 @@ export interface ExecutorStore {
     dayStartIso: string
   ): Promise<number>;
   /**
+   * Optional (LNK-06): the account's counted REAL LinkedIn sends
+   * (status 'sent', all time). The executor uses it to gate lazy
+   * warm-up graduation: a program graduates only after ≥1 real send.
+   * Stores without it report no count and the executor does not lazy
+   * -graduate (fail-closed); demo counts dispatched demo sends
+   * (sent/simulated) since demo never sends for real.
+   */
+  countLinkedInSentTotal?(
+    workspaceId: string,
+    accountId: string
+  ): Promise<number>;
+  /**
+   * Optional (PERF-01): batch campaign fetch for the enrollment set
+   * — one query for many ids instead of one per enrollment. Stores
+   * without it fall back to per-enrollment `getCampaign`.
+   */
+  getCampaignsByIds?(
+    workspaceId: string,
+    campaignIds: string[]
+  ): Promise<Map<string, ExecutorCampaign>>;
+  /**
+   * Optional (PERF-01): batch lead fetch for the enrollment set.
+   * Stores without it fall back to per-enrollment `getLead`.
+   */
+  getLeadsByIds?(
+    workspaceId: string,
+    leadIds: string[]
+  ): Promise<Map<string, Lead>>;
+  /**
    * Enrollments that may have a due step: status pending/active and
    * their campaign is active. Time-based due filtering happens in the
    * executor core (pure, tested), not here.
    */
   listEnrollments(
     workspaceId: string | null,
-    limit: number
+    limit: number,
+    /**
+     * WF-13: page offset. executeDueSteps pages through ALL
+     * enrollments (limit-sized pages) instead of inspecting only
+     * the first `limit` rows and starving the rest forever.
+     */
+    offset?: number
   ): Promise<ExecutorEnrollment[]>;
   getCampaign(
     workspaceId: string,
@@ -230,7 +294,9 @@ export interface ExecutorStore {
   getLeadSignals(
     workspaceId: string,
     lead: Lead,
-    enrolledAt: string
+    enrolledAt: string,
+    /** WF-14: scope the reply signal to the enrollment's campaign/channel. */
+    scope?: LeadSignalScope
   ): Promise<LeadSignals>;
   getWorkspacePlan(workspaceId: string): Promise<PlanType>;
   /** Outbound email messages recorded in the current month period. */
@@ -294,6 +360,12 @@ export interface ExecutorRunSummary {
   sent: number;
   simulated: number;
   skippedLinkedIn: number;
+  /**
+   * LNK-01: LinkedIn steps held because no provider is connected
+   * (or the step type has no adapter capability). Blocked — NOT
+   * claimed, NOT executed; the steps remain due.
+   */
+  blockedLinkedIn: number;
   skippedNoEmail: number;
   waitsExecuted: number;
   stoppedReply: number;
@@ -316,8 +388,33 @@ export interface ExecutorRunSummary {
   safetyDeferred: number;
   /** Steps already claimed/executed by an earlier run (idempotency). */
   alreadyClaimed: number;
+  /**
+   * WF-07: steps deferred because the RENDERED message exceeded
+   * MAX_RENDERED_MESSAGE_CHARS. Deferred + flagged, never sent
+   * truncated; the step stays due until the step is edited shorter.
+   */
+  overlongDeferred: number;
+  /**
+   * WF-17: enrollments skipped because their campaign is scheduled
+   * for a future start (status "scheduled", or an active campaign
+   * whose scheduled_start_at is still ahead). The step stays due.
+   */
+  skippedScheduled: number;
   /** Transient failures (provider error / not configured) — step stays due. */
   errors: number;
+  /**
+   * API-04: steps deferred because a safety/warm-up read failed.
+   * Fail-closed: the step was NOT claimed or skipped, and the error
+   * is logged — a transient DB error never silently disables the
+   * safety gate for a scan.
+   */
+  safetyCheckFailed: number;
+  /**
+   * LNK-15: true when the store has no safety surface in a live
+   * (non-demo) run, so the working-hours / daily-cap gate is inert.
+   * The run summary warns about it; the scan still proceeds.
+   */
+  safetyGateInert: boolean;
   /** Enrollments that finished their final step in this run. */
   completedEnrollments: number;
   log: string[];
@@ -330,6 +427,7 @@ export function emptyRunSummary(): ExecutorRunSummary {
     sent: 0,
     simulated: 0,
     skippedLinkedIn: 0,
+    blockedLinkedIn: 0,
     skippedNoEmail: 0,
     waitsExecuted: 0,
     stoppedReply: 0,
@@ -339,7 +437,11 @@ export function emptyRunSummary(): ExecutorRunSummary {
     warmupDeferred: 0,
     safetyDeferred: 0,
     alreadyClaimed: 0,
+    overlongDeferred: 0,
+    skippedScheduled: 0,
     errors: 0,
+    safetyCheckFailed: 0,
+    safetyGateInert: false,
     completedEnrollments: 0,
     log: [],
   };

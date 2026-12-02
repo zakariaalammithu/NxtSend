@@ -86,6 +86,27 @@ describe("demo seed fixture", () => {
       effectiveCaps(warmupStateOf(account!), new Date()).connection_requests
     ).toBe(5);
   });
+
+  it("LNK-06: the demo account has zero real sends, so an elapsed schedule never graduates it", async () => {
+    const r = repo();
+    // Seeded executions are all 'skipped' — no real send exists.
+    expect(
+      await r.countLinkedInSentTotal(DEMO_WORKSPACE_ID, DEMO_LINKEDIN_ACCOUNT_ID)
+    ).toBe(0);
+    const account = await r.getAccount(DEMO_WORKSPACE_ID, DEMO_LINKEDIN_ACCOUNT_ID);
+    const state = warmupStateOf(account!);
+    const farFuture = new Date(Date.now() + 90 * DAY);
+    // Wall-clock alone would graduate it…
+    expect(deriveStatus(state, farFuture)).toBe("graduated");
+    // …but with the counted real sends (0) it stays warming — the
+    // rule the Accounts panel applies via deriveStatus(state, now,
+    // realSentTotal).
+    const total = await r.countLinkedInSentTotal(
+      DEMO_WORKSPACE_ID,
+      DEMO_LINKEDIN_ACCOUNT_ID
+    );
+    expect(deriveStatus(state, farFuture, total)).toBe("warming");
+  });
 });
 
 describe("control helpers", () => {

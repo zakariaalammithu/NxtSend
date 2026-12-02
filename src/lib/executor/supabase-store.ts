@@ -40,6 +40,7 @@ import type {
   ExecutorCampaign,
   ExecutorEnrollment,
   ExecutorStore,
+  LeadSignalScope,
   LeadSignals,
   SenderIdentity,
   StepExecutionRecord,
@@ -82,7 +83,8 @@ export class SupabaseExecutorStore implements ExecutorStore {
 
   async listEnrollments(
     workspaceId: string | null,
-    limit: number
+    limit: number,
+    offset = 0
   ): Promise<ExecutorEnrollment[]> {
     let campaignQuery = this.admin
       .from("campaigns")
@@ -104,7 +106,9 @@ export class SupabaseExecutorStore implements ExecutorStore {
       .in("campaign_id", Array.from(workspaceByCampaign.keys()))
       .in("status", ["pending", "active"])
       .order("enrolled_at", { ascending: true })
-      .limit(limit);
+      // WF-13: offset pagination — the caller pages through ALL
+      // enrollments instead of inspecting only the first `limit`.
+      .range(offset, offset + limit - 1);
     if (error) {
       throw new Error(`Executor: failed to list enrollments: ${error.message}`);
     }
@@ -126,7 +130,7 @@ export class SupabaseExecutorStore implements ExecutorStore {
   ): Promise<ExecutorCampaign | null> {
     const { data, error } = await this.admin
       .from("campaigns")
-      .select("id, workspace_id, name, type, status, sender_account_id, email_account_id")
+      .select("id, workspace_id, name, type, status, sender_account_id, email_account_id, scheduled_start_at")
       .eq("workspace_id", workspaceId)
       .eq("id", campaignId)
       .maybeSingle();
@@ -141,7 +145,65 @@ export class SupabaseExecutorStore implements ExecutorStore {
       status: String(r.status ?? "draft"),
       sender_account_id: (r.sender_account_id as string | null) ?? null,
       email_account_id: (r.email_account_id as string | null) ?? null,
+      scheduled_start_at: (r.scheduled_start_at as string | null) ?? null,
     };
+  }
+
+  /**
+   * PERF-01: one `.in("id", …)` query for the whole enrollment set
+   * instead of one `getCampaign` round trip per enrollment.
+   */
+  async getCampaignsByIds(
+    workspaceId: string,
+    campaignIds: string[]
+  ): Promise<Map<string, ExecutorCampaign>> {
+    const out = new Map<string, ExecutorCampaign>();
+    if (campaignIds.length === 0) return out;
+    const { data, error } = await this.admin
+      .from("campaigns")
+      .select("id, workspace_id, name, type, status, sender_account_id, email_account_id, scheduled_start_at")
+      .eq("workspace_id", workspaceId)
+      .in("id", campaignIds);
+    if (error) throw new Error(`Executor: failed to batch-load campaigns: ${error.message}`);
+    for (const raw of (data ?? []) as Row[]) {
+      const c: ExecutorCampaign = {
+        id: String(raw.id),
+        workspace_id: String(raw.workspace_id),
+        name: String(raw.name ?? ""),
+        type: (raw.type as ExecutorCampaign["type"]) ?? "linkedin",
+        status: String(raw.status ?? "draft"),
+        sender_account_id: (raw.sender_account_id as string | null) ?? null,
+        email_account_id: (raw.email_account_id as string | null) ?? null,
+        scheduled_start_at: (raw.scheduled_start_at as string | null) ?? null,
+      };
+      out.set(c.id, c);
+    }
+    return out;
+  }
+
+  /**
+   * LNK-06: the account's counted REAL LinkedIn sends (status
+   * 'sent', all time) — the lazy warm-up graduation gate. A query
+   * failure reads as 0 (fail-closed: no graduation without evidence
+   * of a real send).
+   */
+  async countLinkedInSentTotal(
+    workspaceId: string,
+    accountId: string
+  ): Promise<number> {
+    try {
+      const { count, error } = await this.admin
+        .from("campaign_step_executions")
+        .select("id", { count: "exact", head: true })
+        .eq("workspace_id", workspaceId)
+        .eq("account_id", accountId)
+        .eq("channel", "linkedin")
+        .eq("status", "sent");
+      if (error || count === null) return 0;
+      return count;
+    } catch {
+      return 0;
+    }
   }
 
   /**
@@ -373,12 +435,62 @@ export class SupabaseExecutorStore implements ExecutorStore {
     };
   }
 
+  /**
+   * PERF-01: one `.in("id", …)` query for the whole enrollment set
+   * instead of one `getLead` round trip per enrollment.
+   */
+  async getLeadsByIds(
+    workspaceId: string,
+    leadIds: string[]
+  ): Promise<Map<string, Lead>> {
+    const out = new Map<string, Lead>();
+    if (leadIds.length === 0) return out;
+    const { data, error } = await this.admin
+      .from("leads")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .in("id", leadIds);
+    if (error) throw new Error(`Executor: failed to batch-load leads: ${error.message}`);
+    for (const raw of (data ?? []) as Row[]) {
+      const lead: Lead = {
+        id: String(raw.id),
+        workspace_id: String(raw.workspace_id),
+        first_name: (raw.first_name as string) ?? undefined,
+        last_name: (raw.last_name as string) ?? undefined,
+        email: (raw.email as string) ?? undefined,
+        linkedin_url: (raw.linkedin_url as string) ?? undefined,
+        company: (raw.company as string) ?? undefined,
+        job_title: (raw.job_title as string) ?? undefined,
+        status: String(raw.status ?? "new"),
+        tags: Array.isArray(raw.tags) ? (raw.tags as string[]) : [],
+        custom_fields:
+          raw.custom_fields && typeof raw.custom_fields === "object"
+            ? (raw.custom_fields as Record<string, unknown>)
+            : {},
+        created_at: String(raw.created_at ?? new Date().toISOString()),
+      };
+      out.set(lead.id, lead);
+    }
+    return out;
+  }
+
+  /**
+   * WF-14: reply detection scoped to ONE enrollment's campaign (and
+   * channel where meaningful). Without a scope the query keeps its
+   * old cross-campaign behaviour (any inbound message from the lead
+   * after enrollment) for backward compatibility — the executor core
+   * (Fix-Exec) passes `{ campaignId: enrollment.campaign_id,
+   * channel: stepChannel(step) }` so a reply in campaign A can no
+   * longer stop the same lead's campaign B, and a LinkedIn reply can
+   * no longer stop an email-only sequence (and vice versa).
+   */
   async getLeadSignals(
     workspaceId: string,
     lead: Lead,
-    enrolledAt: string
+    enrolledAt: string,
+    scope?: LeadSignalScope
   ): Promise<LeadSignals> {
-    const { data: reply } = await this.admin
+    let replyQuery = this.admin
       .from("messages")
       .select("sent_at")
       .eq("workspace_id", workspaceId)
@@ -386,8 +498,14 @@ export class SupabaseExecutorStore implements ExecutorStore {
       .eq("direction", "inbound")
       .gte("sent_at", enrolledAt)
       .order("sent_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
+      .limit(1);
+    if (scope?.campaignId) {
+      replyQuery = replyQuery.eq("campaign_id", scope.campaignId);
+    }
+    if (scope?.channel) {
+      replyQuery = replyQuery.eq("channel", scope.channel);
+    }
+    const { data: reply } = await replyQuery.maybeSingle();
     let suppressionReason: string | null = null;
     const email = normalizeEmail(lead.email ?? "");
     if (email) {

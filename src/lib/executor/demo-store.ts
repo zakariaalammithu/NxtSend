@@ -53,6 +53,7 @@ import type {
   ExecutorCampaign,
   ExecutorEnrollment,
   ExecutorStore,
+  LeadSignalScope,
   LeadSignals,
   SenderIdentity,
   StepExecutionRecord,
@@ -116,7 +117,8 @@ export class DemoExecutorStore implements ExecutorStore {
 
   async listEnrollments(
     workspaceId: string | null,
-    limit: number
+    limit: number,
+    offset = 0
   ): Promise<ExecutorEnrollment[]> {
     const ws = workspaceId ?? DEMO_WORKSPACE_ID;
     const campaigns = await this.deps.campaigns.listCampaigns(ws);
@@ -136,10 +138,13 @@ export class DemoExecutorStore implements ExecutorStore {
           enrolled_at: e.enrolled_at,
           last_step_at: e.last_step_at ?? null,
         });
-        if (out.length >= limit) return out;
+        if (out.length >= offset + limit) break;
       }
+      if (out.length >= offset + limit) break;
     }
-    return out;
+    // WF-13: offset pagination — the caller pages through ALL
+    // enrollments instead of inspecting only the first `limit`.
+    return out.slice(offset, offset + limit);
   }
 
   async getCampaign(
@@ -156,7 +161,58 @@ export class DemoExecutorStore implements ExecutorStore {
       status: campaign.status,
       sender_account_id: campaign.sender_account_id ?? null,
       email_account_id: campaign.email_account_id ?? null,
+      scheduled_start_at:
+        (campaign as { scheduled_start_at?: string | null }).scheduled_start_at ?? null,
     };
+  }
+
+  /**
+   * PERF-01 (demo): one `listCampaigns` read for the whole set,
+   * filtered to the requested ids — the demo repos have no `.in()`
+   * query, so a single list + filter is the batched shape here.
+   */
+  async getCampaignsByIds(
+    workspaceId: string,
+    campaignIds: string[]
+  ): Promise<Map<string, ExecutorCampaign>> {
+    const wanted = new Set(campaignIds);
+    const out = new Map<string, ExecutorCampaign>();
+    for (const campaign of await this.deps.campaigns.listCampaigns(workspaceId)) {
+      if (!wanted.has(campaign.id)) continue;
+      out.set(campaign.id, {
+        id: campaign.id,
+        workspace_id: campaign.workspace_id,
+        name: campaign.name,
+        type: campaign.type,
+        status: campaign.status,
+        sender_account_id: campaign.sender_account_id ?? null,
+        email_account_id: campaign.email_account_id ?? null,
+        scheduled_start_at:
+          (campaign as { scheduled_start_at?: string | null }).scheduled_start_at ?? null,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * LNK-06 (demo): demo never sends for real, so "real sends" here
+   * means dispatched demo sends (status sent/simulated) for the
+   * account — the only graduation evidence demo can ever produce.
+   * Live counts status='sent' only (see SupabaseExecutorStore).
+   */
+  async countLinkedInSentTotal(
+    workspaceId: string,
+    accountId: string
+  ): Promise<number> {
+    let count = 0;
+    for (const record of loadDemoExecutions()) {
+      if (record.workspace_id !== workspaceId) continue;
+      if (record.account_id !== accountId) continue;
+      if (record.channel !== "linkedin") continue;
+      if (record.status !== "sent" && record.status !== "simulated") continue;
+      count++;
+    }
+    return count;
   }
 
   async getSteps(campaignId: string): Promise<CampaignStep[]> {
@@ -265,10 +321,27 @@ export class DemoExecutorStore implements ExecutorStore {
     return leads.find((l) => l.id === leadId) ?? null;
   }
 
+  /**
+   * PERF-01 (demo): one `listLeads` read for the whole set,
+   * filtered to the requested ids.
+   */
+  async getLeadsByIds(
+    workspaceId: string,
+    leadIds: string[]
+  ): Promise<Map<string, Lead>> {
+    const wanted = new Set(leadIds);
+    const out = new Map<string, Lead>();
+    for (const lead of await this.deps.leads.listLeads(workspaceId)) {
+      if (wanted.has(lead.id)) out.set(lead.id, lead);
+    }
+    return out;
+  }
+
   async getLeadSignals(
     workspaceId: string,
     lead: Lead,
-    enrolledAt: string
+    enrolledAt: string,
+    scope?: LeadSignalScope
   ): Promise<LeadSignals> {
     const { conversations } = await this.deps.inbox.listConversations(workspaceId, {
       limit: 200,
@@ -276,6 +349,10 @@ export class DemoExecutorStore implements ExecutorStore {
     let repliedAt: string | null = null;
     for (const conv of conversations) {
       if (conv.lead_id !== lead.id) continue;
+      // WF-14: scope the reply signal to the enrollment's campaign
+      // and channel — a reply in another campaign (or on another
+      // channel) must not stop this enrollment's sequence.
+      if (scope?.channel && conv.channel !== scope.channel) continue;
       const thread = await this.deps.inbox.getThread(workspaceId, conv.id);
       if (!thread) continue;
       for (const msg of thread.messages) {
@@ -283,6 +360,7 @@ export class DemoExecutorStore implements ExecutorStore {
           msg.direction === "inbound" &&
           msg.lead_id === lead.id &&
           msg.sent_at >= enrolledAt &&
+          (!scope?.campaignId || msg.campaign_id === scope.campaignId) &&
           (!repliedAt || msg.sent_at < repliedAt)
         ) {
           repliedAt = msg.sent_at;

@@ -95,6 +95,19 @@ const DEMO_COUNTED_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * How a usage count is labelled (LNK-02/LNK-07): the demo counter
+ * counts dispatch ATTEMPTS, the live counter counts real SENDS.
+ * Surfaces render "attempts (demo)" vs "sends (live)" so the two
+ * can never be confused.
+ */
+export const DEMO_USAGE_KIND_LABEL = "attempts (demo)";
+export const LIVE_USAGE_KIND_LABEL = "sends (live)";
+
+export function usageCountKindLabel(simulated: boolean): string {
+  return simulated ? DEMO_USAGE_KIND_LABEL : LIVE_USAGE_KIND_LABEL;
+}
+
+/**
  * Today's counted LinkedIn usage for one demo account (UTC day from
  * `dayStartIso`), under the DEMO counting rule in the header.
  */

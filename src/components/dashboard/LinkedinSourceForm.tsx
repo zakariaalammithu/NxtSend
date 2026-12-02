@@ -6,11 +6,11 @@
  *
  * The full Closely UI is here — instructions, URL input, "how many
  * people" count with the documented max notes, and example links —
- * with per-type URL validation. The HONEST state is equally explicit:
- * collecting people from LinkedIn requires an authorized LinkedIn
- * provider, and NxtSend has none connected (no scraping, no session
- * automation). Saving this form stores the source DEFINITION with the
- * campaign; collection starts when a provider is connected. No people
+ * with per-type URL validation. The HONEST state is equally explicit
+ * (LNK-16): collecting people from LinkedIn is NOT available — there
+ * is no collection job, queue, or provider hook, and no official API
+ * path for it. Saving this form stores the source DEFINITION with the
+ * campaign only; leads must be imported manually (CSV). No people
  * are ever generated from a URL.
  */
 
@@ -75,14 +75,15 @@ export function LinkedinSourceForm({
         <PlugZap className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
         <div className="space-y-1">
           <p className="text-13 font-semibold text-amber-200">
-            Collecting people from LinkedIn needs a connected LinkedIn provider
+            Collecting people from LinkedIn is not available
           </p>
           <p className="text-12 text-black-300 leading-relaxed">
-            No LinkedIn provider is connected to NxtSend, so nobody can be
-            collected from this link yet. Saving stores the source definition
-            with your campaign — collection starts automatically once an
-            authorized LinkedIn provider is connected in the Integration
-            Center. No results are invented in the meantime.
+            Nobody can be collected from this link — there is no
+            LinkedIn collection feature in NxtSend. Saving stores the
+            source definition with your campaign only, as a record of
+            where these people would come from. To add people, import
+            leads manually with CSV. No results are invented in the
+            meantime.
           </p>
         </div>
       </div>
@@ -153,8 +154,9 @@ export function LinkedinSourceForm({
             >
               <CheckCircle2 className="h-4 w-4 shrink-0" />
               <span>
-                Source saved with this campaign. Collection starts when a
-                LinkedIn provider is connected.
+                Source saved with this campaign as a definition only.
+                Collection is not available — import leads manually
+                with CSV to add people.
               </span>
             </div>
           )}

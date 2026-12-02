@@ -319,7 +319,7 @@ export const NXTSEND_TOOL_MANIFEST: MuseToolDescriptor[] = [
     name: "get_campaign_execution_status",
     classification: "Read",
     description:
-      "Get a campaign's execution status: its sequence steps, recent activity entries and the recorded step executions (sent, simulated, skipped, failed) for the campaign. Use it to check what actually ran and what was skipped. Read-only: LinkedIn steps show as skipped, never as sent.",
+      "Get a campaign's execution status: its sequence steps, recent activity entries and the recorded step executions (sent, simulated, skipped, blocked, failed) for the campaign. Use it to check what actually ran and what was held back. Read-only: LinkedIn steps are held as blocked until an authorized provider is connected, never sent and never silently skipped.",
     inputs: "campaignId, page",
     sideEffects: "None.",
     annotations: READ_ONLY,
@@ -404,7 +404,7 @@ export const NXTSEND_TOOL_MANIFEST: MuseToolDescriptor[] = [
     name: "create_sequence_step",
     classification: "Write",
     description:
-      "Add one step to the end of a campaign's sequence (connection request, LinkedIn message, email, wait, condition, like post, view profile or endorse skills). Email and LinkedIn-message steps need content. Creating a step never activates sending — LinkedIn steps are recorded as skipped by the executor until an authorized provider exists.",
+      "Add one step to the end of a campaign's sequence (connection request, LinkedIn message, email, wait, condition, like post, view profile or endorse skills). Email and LinkedIn-message steps need content. Creating a step never activates sending — LinkedIn steps are held as blocked by the executor until an authorized provider is connected, never sent and never silently skipped.",
     inputs: "campaignId, stepType, delayHours, subject?, content?, config?",
     sideEffects: "Appends a step to the campaign's sequence.",
     annotations: WRITE,
@@ -440,7 +440,7 @@ export const NXTSEND_TOOL_MANIFEST: MuseToolDescriptor[] = [
     name: "get_sequence_execution_status",
     classification: "Read",
     description:
-      "Get the execution status of a campaign's sequence: the recorded step executions grouped by step (sent, simulated, skipped, stopped, failed), with counts per step. Use it to see which steps ran and which were skipped. Read-only: skipped LinkedIn steps are reported honestly, never as sent.",
+      "Get the execution status of a campaign's sequence: the recorded step executions grouped by step (sent, simulated, skipped, blocked, stopped, failed), with counts per step. Use it to see which steps ran and which were held back. Read-only: blocked LinkedIn steps are reported honestly, never as sent.",
     inputs: "campaignId",
     sideEffects: "None.",
     annotations: READ_ONLY,
@@ -460,7 +460,7 @@ export const NXTSEND_TOOL_MANIFEST: MuseToolDescriptor[] = [
     name: "get_failed_actions",
     classification: "Read",
     description:
-      "List failed or skipped LinkedIn automation actions: recorded executions with a failed or skipped outcome, with the recorded reason. Use it to find out what went wrong or was held back by the safety gate. Read-only: it never retries anything.",
+      "List failed, blocked or skipped LinkedIn automation actions: recorded executions with a failed, blocked or skipped outcome, with the recorded reason. Use it to find out what went wrong or was held back by the safety gate or a missing provider. Read-only: it never retries anything.",
     inputs: "campaignId?, page",
     sideEffects: "None.",
     annotations: READ_ONLY,
@@ -469,7 +469,7 @@ export const NXTSEND_TOOL_MANIFEST: MuseToolDescriptor[] = [
     name: "get_automation_execution_report",
     classification: "Read",
     description:
-      "Get a per-campaign automation execution report: execution counts by outcome (sent, simulated, skipped, stopped, failed) for each campaign, plus a workspace total. Use it to summarise what the automation actually did. Read-only: LinkedIn sends are never reported as sent — they are skipped until an authorized provider exists.",
+      "Get a per-campaign automation execution report: execution counts by outcome (sent, simulated, skipped, blocked, stopped, failed) for each campaign, plus a workspace total. Use it to summarise what the automation actually did. Read-only: LinkedIn sends are never reported as sent — LinkedIn steps are held as blocked until an authorized provider is connected.",
     inputs: "campaignId?",
     sideEffects: "None.",
     annotations: READ_ONLY,

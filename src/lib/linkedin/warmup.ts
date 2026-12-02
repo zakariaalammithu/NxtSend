@@ -391,10 +391,26 @@ export function currentPhase(
   return null;
 }
 
-/** True when an in-flight program's schedule has fully elapsed at `now`. */
-export function isWarmupComplete(state: AccountWarmupState, now: Date): boolean {
+/**
+ * True when an in-flight program's schedule has fully elapsed at `now`.
+ *
+ * LNK-06: graduation requires at least one REAL send. When
+ * `realSentCount` is supplied (the executor passes the account's
+ * counted real sends), a program with zero real sends is never
+ * complete — wall-clock alone cannot graduate an account that could
+ * never send. When it is omitted (older callers / the panel's pure
+ * derivation), the previous wall-clock-only behaviour applies.
+ */
+export function isWarmupComplete(
+  state: AccountWarmupState,
+  now: Date,
+  realSentCount?: number | null
+): boolean {
   if (state.status !== "warming" && state.status !== "paused") return false;
   if (!state.schedule) return false;
+  if (realSentCount !== undefined && realSentCount !== null && realSentCount < 1) {
+    return false;
+  }
   return phaseDay(state, now) > scheduleTotalDays(state.schedule);
 }
 
@@ -403,12 +419,15 @@ export function isWarmupComplete(state: AccountWarmupState, now: Date): boolean 
  * is LAZY — a warming/paused program whose schedule has elapsed IS
  * graduated, whether or not the transition has been persisted yet
  * (the executor gate and the panel persist it when they observe it).
+ * Pass `realSentCount` (LNK-06) to keep an elapsed-but-never-sent
+ * program `warming` instead.
  */
 export function deriveStatus(
   state: AccountWarmupState,
-  now: Date
+  now: Date,
+  realSentCount?: number | null
 ): WarmupStatus {
-  if (isWarmupComplete(state, now)) return "graduated";
+  if (isWarmupComplete(state, now, realSentCount)) return "graduated";
   return state.status;
 }
 
@@ -421,9 +440,10 @@ export function deriveStatus(
  */
 export function effectiveCaps(
   state: AccountWarmupState,
-  now: Date
+  now: Date,
+  realSentCount?: number | null
 ): WarmupLimits {
-  const status = deriveStatus(state, now);
+  const status = deriveStatus(state, now, realSentCount);
   if (status !== "warming" && status !== "paused") {
     return { ...state.dailyLimits };
   }
@@ -648,14 +668,28 @@ export function overrideTransition(
  * Graduates a program. `via: 'marked_ready'` is the owner's explicit
  * action; `via: 'lazy'` is the system recording an elapsed schedule
  * (the executor gate / panel persist it when they first observe it).
+ *
+ * LNK-06: a LAZY graduation requires at least one real send — pass
+ * `realSentCount` (the executor does) and a zero-send program is
+ * never graduated by the clock alone. An explicit `marked_ready`
+ * stays the owner's call and is unaffected.
  */
 export function graduateTransition(
   state: AccountWarmupState,
   now: Date,
   by: string | null,
-  via: "lazy" | "marked_ready"
+  via: "lazy" | "marked_ready",
+  realSentCount?: number | null
 ): WarmupTransition | null {
   if (state.status !== "warming" && state.status !== "paused") return null;
+  if (
+    via === "lazy" &&
+    realSentCount !== undefined &&
+    realSentCount !== null &&
+    realSentCount < 1
+  ) {
+    return null;
+  }
   const openPause =
     state.status === "paused" && state.pausedAt
       ? Math.max(0, now.getTime() - new Date(state.pausedAt).getTime())

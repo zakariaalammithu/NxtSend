@@ -16,11 +16,19 @@
  *    suppression list refuses the recipient (the adapter enforces the
  *    check before any provider call and fails closed), `failed` with
  *    the provider's error text otherwise.
- *  - LinkedIn conversations can never be sent from here: no authorized
- *    LinkedIn provider exists, so the service refuses before touching
- *    the adapter or the database.
+ *  - LinkedIn conversations dispatch through the injected
+ *    LinkedInProviderAdapter (LNK-04, same pattern as the executor
+ *    in src/lib/executor/core.ts): the adapter's state is checked
+ *    FIRST — a provider that is not "connected", or that cannot do
+ *    `linkedin_message`, or a reply with no sender account, is
+ *    BLOCKED with `linkedin_unavailable` (HTTP 422), never silently
+ *    skipped and never sent. With the NotConfigured adapter (the
+ *    only implementation in this build) every LinkedIn reply is
+ *    refused that way; a future connected adapter sends for real
+ *    through the same path, with the attempt row persisted first
+ *    under the idempotency key exactly like email.
  *
- * The service is storage/provider-agnostic (repository + adapter are
+ * The service is storage/provider-agnostic (repository + adapters are
  * injected) so the whole flow is unit-testable with fakes.
  */
 
@@ -29,10 +37,16 @@ import type {
   EmailProviderAdapter,
   SendEmailResult,
 } from "@/lib/email/types";
+import {
+  createLinkedInAdapter,
+  type LinkedInActionResult,
+  type LinkedInProviderAdapter,
+} from "@/lib/linkedin";
 import { getEmailReplyTo } from "@/lib/email/state";
 import {
   deriveReplySubject,
   isValidEmailAddress,
+  type InboxConversation,
   type InboxMessage,
   type InboxRepository,
 } from "@/lib/data/inbox";
@@ -52,7 +66,7 @@ export type ReplyOutcome =
       ok: true;
       duplicate: boolean;
       message: InboxMessage;
-      providerResult: SendEmailResult | null;
+      providerResult: SendEmailResult | LinkedInActionResult | null;
     }
   | {
       ok: false;
@@ -60,7 +74,7 @@ export type ReplyOutcome =
       error: string;
       /** The persisted attempt row, when one exists (failed/suppressed). */
       message: InboxMessage | null;
-      providerResult: SendEmailResult | null;
+      providerResult: SendEmailResult | LinkedInActionResult | null;
     };
 
 /**
@@ -87,6 +101,13 @@ export interface SendReplyArgs {
   idempotencyKey: string;
   voiceNote?: ReplyVoiceNote;
   /**
+   * connected_accounts.id of the LinkedIn account the reply sends
+   * from (LNK-04). The inbox thread carries no sender account, so
+   * the caller supplies it; without one a LinkedIn reply is BLOCKED
+   * (same as the executor's no-sender-account hold), never sent.
+   */
+  linkedinAccountId?: string | null;
+  /**
    * Called after a terminal `sent` / `simulated` outcome with the
    * final message row. Used by the Zapier integration to emit
    * `conversation.reply_created` (and by the dashboard reply
@@ -99,11 +120,114 @@ export interface SendReplyArgs {
 
 const TERMINAL_OK = new Set(["sent", "simulated"]);
 
+/**
+ * The LinkedIn half of sendInboxReply (LNK-04): reached only after
+ * the blocked checks pass — connected adapter, `linkedin_message`
+ * capability, sender account supplied. Mirrors the email flow: the
+ * attempt row is persisted FIRST under the idempotency key (a retry
+ * with the same key re-uses it and can never send twice), then the
+ * adapter dispatches, and the row ends in exactly the provider's
+ * outcome (`sent` only with a provider message ID, `failed` with the
+ * provider's error text otherwise). A voice note's audio never goes
+ * over LinkedIn — only its transcript text is sent.
+ */
+async function sendLinkedInReply(deps: {
+  repo: InboxRepository;
+  linkedinAdapter: LinkedInProviderAdapter;
+  args: SendReplyArgs;
+  conversation: InboxConversation;
+  storedContent: string;
+  linkedinAccountId: string;
+}): Promise<ReplyOutcome> {
+  const { repo, linkedinAdapter, args, conversation, storedContent, linkedinAccountId } =
+    deps;
+  const isDemo = repo.mode === "demo";
+
+  let attempt = await repo.findMessageByIdempotencyKey(
+    args.workspaceId,
+    args.conversationId,
+    args.idempotencyKey
+  );
+  if (attempt && TERMINAL_OK.has(attempt.status)) {
+    return { ok: true, duplicate: true, message: attempt, providerResult: null };
+  }
+  if (!attempt) {
+    attempt = await repo.insertMessage({
+      workspace_id: args.workspaceId,
+      conversation_id: args.conversationId,
+      lead_id: conversation.lead_id,
+      channel: "linkedin",
+      direction: "outbound",
+      subject: null,
+      content: storedContent,
+      status: "queued",
+      is_demo: isDemo,
+      idempotency_key: args.idempotencyKey,
+    });
+  } else {
+    attempt = await repo.updateMessage(args.workspaceId, attempt.id, {
+      status: "queued",
+      error: null,
+      content: storedContent,
+    });
+  }
+
+  const result = await linkedinAdapter.sendMessage({
+    accountId: linkedinAccountId,
+    leadId: conversation.lead_id ?? "",
+    leadLinkedInUrl: null,
+    body: storedContent,
+  });
+
+  const now = new Date().toISOString();
+  if (result.ok) {
+    const updated = await repo.updateMessage(args.workspaceId, attempt.id, {
+      status: "sent",
+      provider: linkedinAdapter.provider,
+      provider_message_id: result.providerMessageId,
+      error: null,
+      sent_at: now,
+    });
+    await repo.touchConversation(args.workspaceId, args.conversationId, now);
+    try {
+      await args.onTerminalSent?.(updated);
+    } catch (err) {
+      console.error("[NxtSend] onTerminalSent callback failed (reply unaffected):", err);
+    }
+    return { ok: true, duplicate: false, message: updated, providerResult: result };
+  }
+  const updated = await repo.updateMessage(args.workspaceId, attempt.id, {
+    status: "failed",
+    provider: linkedinAdapter.provider,
+    error: result.message,
+  });
+  return {
+    ok: false,
+    code: "provider_error",
+    error: result.message,
+    message: updated,
+    providerResult: result,
+  };
+}
+
 export async function sendInboxReply(
-  deps: { repo: InboxRepository; adapter: EmailProviderAdapter },
+  deps: {
+    repo: InboxRepository;
+    adapter: EmailProviderAdapter;
+    /**
+     * LNK-04: the LinkedIn provider adapter LinkedIn replies
+     * dispatch through (same pattern as the executor in
+     * src/lib/executor/core.ts). Defaults to
+     * createLinkedInAdapter() — the NotConfigured implementation in
+     * this build, so every LinkedIn reply is BLOCKED, never sent.
+     * Tests inject a fake connected adapter.
+     */
+    linkedinAdapter?: LinkedInProviderAdapter;
+  },
   args: SendReplyArgs
 ): Promise<ReplyOutcome> {
   const { repo, adapter } = deps;
+  const linkedinAdapter = deps.linkedinAdapter ?? createLinkedInAdapter();
   const content = (args.content ?? "").trim();
 
   if (!args.idempotencyKey || !args.idempotencyKey.trim()) {
@@ -142,20 +266,53 @@ export async function sendInboxReply(
   const { conversation } = thread;
 
   if (conversation.channel === "linkedin") {
-    // PROVIDER SEAM (P5 Stage F): LinkedIn replies dispatch through
-    // LinkedInProviderAdapter.sendMessage (src/lib/linkedin) once an
-    // approved provider adapter is configured and reports state
-    // "connected". Until then — the NotConfigured implementation is
-    // the only one — the refusal below stands and the API route maps
-    // it to HTTP 422. Behavior is unchanged by the seam.
-    return {
-      ok: false,
-      code: "linkedin_unavailable",
-      error:
-        "LinkedIn replies require an authorized LinkedIn integration. None is connected, so this reply was not sent.",
-      message: null,
-      providerResult: null,
-    };
+    // LNK-04: LinkedIn replies go through the injected adapter's
+    // blocked-state path — the same order as the executor (blocked
+    // check first, capability second, sender account third). No
+    // branch here ever sends without a connected adapter, a
+    // `linkedin_message` capability, and a sender account, and no
+    // branch silently skips: every refusal is an explicit
+    // `linkedin_unavailable` (HTTP 422 at the route).
+    const state = linkedinAdapter.getState();
+    if (state !== "connected") {
+      return {
+        ok: false,
+        code: "linkedin_unavailable",
+        error:
+          "LinkedIn replies require an authorized LinkedIn integration. None is connected, so this reply was not sent.",
+        message: null,
+        providerResult: null,
+      };
+    }
+    if (!linkedinAdapter.getCapabilities().linkedin_message) {
+      return {
+        ok: false,
+        code: "linkedin_unavailable",
+        error:
+          "The connected LinkedIn provider does not support sending messages, so this reply was not sent.",
+        message: null,
+        providerResult: null,
+      };
+    }
+    const linkedinAccountId = (args.linkedinAccountId ?? "").trim();
+    if (!linkedinAccountId) {
+      return {
+        ok: false,
+        code: "linkedin_unavailable",
+        error:
+          "No LinkedIn sending account was supplied for this reply, so it was not sent.",
+        message: null,
+        providerResult: null,
+      };
+    }
+    return sendLinkedInReply({
+      repo,
+      linkedinAdapter,
+      args,
+      conversation,
+      storedContent,
+      linkedinAccountId,
+    });
   }
 
   const recipient = (conversation.contact_email ?? "").trim().toLowerCase();

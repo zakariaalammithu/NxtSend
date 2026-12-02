@@ -5,6 +5,12 @@ import { DEMO_WORKSPACE_ID } from "@/lib/data/workspace";
 import { sendInboxReply } from "@/lib/inbox/reply";
 import { ResendEmailAdapter, type ResendSender } from "@/lib/email/resend";
 import type {
+  LinkedInActionResult,
+  LinkedInCapabilities,
+  LinkedInProviderAdapter,
+} from "@/lib/linkedin";
+import type { ProviderState } from "@/lib/env";
+import type {
   EmailProviderAdapter,
   SendEmailInput,
   SendEmailResult,
@@ -24,6 +30,80 @@ class FakeAdapter implements EmailProviderAdapter {
   async sendEmail(input: SendEmailInput): Promise<SendEmailResult> {
     this.calls.push(input);
     return this.results[Math.min(this.calls.length - 1, this.results.length - 1)];
+  }
+}
+
+/** Fake CONNECTED LinkedIn adapter (LNK-04): messages dispatch. */
+class FakeLinkedInAdapter implements LinkedInProviderAdapter {
+  readonly provider = "fake-linkedin";
+  readonly providerLabel = "Fake LinkedIn (test)";
+  state: ProviderState = "connected";
+  calls: Array<{ kind: string; input: unknown }> = [];
+  getState(): ProviderState {
+    return this.state;
+  }
+  getCapabilities(): LinkedInCapabilities {
+    return {
+      connection_request: true,
+      linkedin_message: true,
+      like_post: false,
+      view_profile: false,
+      endorse_skills: false,
+    };
+  }
+  async sendMessage(input: {
+    accountId: string;
+    leadId: string;
+    body: string;
+  }): Promise<LinkedInActionResult> {
+    this.calls.push({ kind: "sendMessage", input });
+    return {
+      ok: true,
+      providerMessageId: "li_msg_1",
+      message: "LinkedIn action accepted by provider (message ID li_msg_1).",
+    };
+  }
+  async sendConnectionRequest(): Promise<LinkedInActionResult> {
+    return {
+      ok: false,
+      state: "configuration_required",
+      code: "provider_not_configured",
+      message: "not implemented in test fake",
+    };
+  }
+  async likePost(): Promise<LinkedInActionResult> {
+    return {
+      ok: false,
+      state: "configuration_required",
+      code: "provider_not_configured",
+      message: "not implemented in test fake",
+    };
+  }
+  async viewProfile(): Promise<LinkedInActionResult> {
+    return {
+      ok: false,
+      state: "configuration_required",
+      code: "provider_not_configured",
+      message: "not implemented in test fake",
+    };
+  }
+  async endorseSkills(): Promise<LinkedInActionResult> {
+    return {
+      ok: false,
+      state: "configuration_required",
+      code: "provider_not_configured",
+      message: "not implemented in test fake",
+    };
+  }
+  async getAccountHealth(account: { id: string }) {
+    return {
+      accountId: account.id,
+      authStatus: "ok" as const,
+      lastSyncAt: null,
+      lastError: null,
+      verifiedLive: false,
+      detail: "test fake",
+    };
   }
 }
 
@@ -247,7 +327,7 @@ describe("sendInboxReply", () => {
     }
   });
 
-  it("refuses LinkedIn replies before touching the adapter or the database", async () => {
+  it("refuses LinkedIn replies through the adapter's blocked-state path (no provider connected)", async () => {
     const repo = createInboxRepository("demo");
     const conv = await linkedinConversation(repo);
     const adapter = new FakeAdapter([SENT]);
@@ -266,6 +346,50 @@ describe("sendInboxReply", () => {
     expect(adapter.calls).toHaveLength(0);
     const after = await repo.getThread(DEMO_WORKSPACE_ID, conv.id);
     expect(after!.messages).toHaveLength(before!.messages.length);
+  });
+
+  it("sends a LinkedIn reply through an injected connected adapter", async () => {
+    const repo = createInboxRepository("demo");
+    const conv = await linkedinConversation(repo);
+    const adapter = new FakeAdapter([SENT]);
+    const linkedinAdapter = new FakeLinkedInAdapter();
+    const outcome = await sendInboxReply(
+      { repo, adapter, linkedinAdapter },
+      {
+        workspaceId: DEMO_WORKSPACE_ID,
+        conversationId: conv.id,
+        content: "hi via linkedin",
+        idempotencyKey: "k-li-sent",
+        linkedinAccountId: "acc-1",
+      }
+    );
+    expect(outcome.ok).toBe(true);
+    expect(linkedinAdapter.calls).toHaveLength(1);
+    if (outcome.ok) {
+      expect(outcome.message.status).toBe("sent");
+      expect(outcome.message.channel).toBe("linkedin");
+      expect(outcome.message.provider_message_id).toBe("li_msg_1");
+    }
+    expect(adapter.calls).toHaveLength(0);
+  });
+
+  it("blocks a LinkedIn reply from a connected adapter with no sender account", async () => {
+    const repo = createInboxRepository("demo");
+    const conv = await linkedinConversation(repo);
+    const adapter = new FakeAdapter([SENT]);
+    const linkedinAdapter = new FakeLinkedInAdapter();
+    const outcome = await sendInboxReply(
+      { repo, adapter, linkedinAdapter },
+      {
+        workspaceId: DEMO_WORKSPACE_ID,
+        conversationId: conv.id,
+        content: "hi via linkedin",
+        idempotencyKey: "k-li-no-account",
+      }
+    );
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.code).toBe("linkedin_unavailable");
+    expect(linkedinAdapter.calls).toHaveLength(0);
   });
 
   it("validates content, idempotency key, conversation and tenant", async () => {

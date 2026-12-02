@@ -8,9 +8,11 @@
  *
  *   - "sent" counts only executions the executor recorded `sent`
  *     (impossible today — no approved provider — so it is a real 0);
- *   - every other LinkedIn execution is shown with the outcome and
- *     the detail the executor recorded (today: `skipped` + the
- *     no-provider reason);
+ *   - LinkedIn steps held for lack of a provider are NOT recorded
+ *     as executions at all (LNK-01: blocked, not skipped/consumed),
+ *     so they appear in the page's blocked count, not here;
+ *   - any other LinkedIn execution is shown with the outcome and
+ *     the detail the executor recorded;
  *   - campaigns qualify by their SEQUENCE containing LinkedIn steps,
  *     not by a label — a "linkedin" campaign with no LinkedIn steps
  *     has no LinkedIn activity to report.
@@ -74,6 +76,8 @@ export interface LinkedInExecutionSummary {
   total: number;
   sent: number;
   skipped: number;
+  /** LNK-18: "blocked" is a first-class outcome (held, never claimed). */
+  blocked: number;
   failed: number;
   stopped: number;
   executed: number;
@@ -88,6 +92,7 @@ export function summarizeLinkedInExecutions(
     total: 0,
     sent: 0,
     skipped: 0,
+    blocked: 0,
     failed: 0,
     stopped: 0,
     executed: 0,
@@ -102,6 +107,9 @@ export function summarizeLinkedInExecutions(
         break;
       case "skipped":
         summary.skipped++;
+        break;
+      case "blocked":
+        summary.blocked++;
         break;
       case "failed":
         summary.failed++;

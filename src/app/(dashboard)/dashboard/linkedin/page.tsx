@@ -87,6 +87,9 @@ const CAMPAIGN_STATUS_CHIP: Record<string, string> = {
 const EXECUTION_STATUS_CHIP: Record<string, { label: string; cls: string }> = {
   sent: { label: "Sent", cls: "bg-emerald-500/15 text-emerald-400" },
   skipped: { label: "Skipped — not sent", cls: "bg-amber-500/15 text-amber-400" },
+  // LNK-18: "blocked" is a first-class outcome — the step was held
+  // (no provider / no capability), never claimed, never consumed.
+  blocked: { label: "Blocked — held, not sent", cls: "bg-amber-500/15 text-amber-400" },
   failed: { label: "Failed", cls: "bg-rose-500/15 text-rose-400" },
   stopped: { label: "Stopped", cls: "bg-black-700 text-black-300" },
   executed: { label: "Executed", cls: "bg-blue-500/15 text-blue-400" },
@@ -440,11 +443,22 @@ export default function LinkedInOutreachPage() {
                           <span className="font-semibold text-white text-14">
                             {account.display_name}
                           </span>
+                          {/* LNK-08: the chip reads authorization
+                              health (auth_status + a real provider
+                              sync), never the record's `status` field
+                              — a hand-created "connected" row is "Not
+                              verified", and a demo record says so. */}
                           {account.status === "demo" ? (
-                            <span className="demo-badge">Demo account</span>
+                            <span className="demo-badge">Demo record — not verified</span>
+                          ) : account.auth_status === "ok" &&
+                            account.last_sync_at &&
+                            account.provider_account_id ? (
+                            <span className="inline-flex items-center rounded-full bg-emerald-500/15 px-2 py-0.5 text-11 font-medium text-emerald-400">
+                              Authorized
+                            </span>
                           ) : (
-                            <span className="inline-flex items-center rounded-full bg-black-700 px-2 py-0.5 text-11 font-medium text-black-300 capitalize">
-                              {account.status}
+                            <span className="inline-flex items-center rounded-full bg-black-700 px-2 py-0.5 text-11 font-medium text-black-300">
+                              Not verified
                             </span>
                           )}
                         </div>
@@ -555,8 +569,9 @@ export default function LinkedInOutreachPage() {
                   Actions are recorded when the sequence executor reaches
                   a LinkedIn step (in Demo Mode, use a campaign&apos;s
                   &ldquo;Run due steps&rdquo;). Until an approved provider
-                  is connected, every recorded outcome is{" "}
-                  <strong>skipped</strong> with its reason.
+                  is connected, no LinkedIn step is executed: steps are
+                  held (<strong>blocked</strong>) with their reason, not
+                  consumed.
                 </p>
               </div>
             ) : (

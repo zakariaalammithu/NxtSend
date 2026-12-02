@@ -57,8 +57,33 @@ export function getLinkedInProviderState(
   return "configuration_required";
 }
 
+/**
+ * The provider state WITHOUT the demo vocabulary collision (LNK-17):
+ * demo mode is a *mode*, not a connection state — the state is
+ * `configuration_required` there exactly as in live mode, and the
+ * mode travels as a separate field so no consumer can mistake
+ * "demo" for a way of being connected. `getLinkedInProviderState`
+ * keeps returning "demo" for its existing consumers; new consumers
+ * (MCP payloads, capability checks) use this shape.
+ */
+export interface LinkedInProviderStateWithMode {
+  /** Never "demo": the connection state only. */
+  state: Exclude<ProviderState, "demo">;
+  mode: DataMode;
+}
+
+export function getLinkedInProviderStateWithMode(
+  env: LinkedInEnv = envFromProcess(),
+  mode: DataMode = getDataMode()
+): LinkedInProviderStateWithMode {
+  void env; // credentials never change the state in this build
+  return { state: "configuration_required", mode };
+}
+
 export interface LinkedInProviderDescription {
   state: ProviderState;
+  /** Demo vs live (LNK-17): the mode is separate from the state. */
+  mode: DataMode;
   /** True when plausible provider credentials are present. */
   credentialsPresent: boolean;
   /** The name the operator gave the provider, when set. */
@@ -81,6 +106,7 @@ export function describeLinkedInProvider(
   if (state === "demo") {
     return {
       state,
+      mode,
       credentialsPresent,
       providerName,
       message:
@@ -90,6 +116,7 @@ export function describeLinkedInProvider(
   if (credentialsPresent) {
     return {
       state,
+      mode,
       credentialsPresent,
       providerName,
       message:
@@ -98,6 +125,7 @@ export function describeLinkedInProvider(
   }
   return {
     state,
+    mode,
     credentialsPresent,
     providerName,
     message:

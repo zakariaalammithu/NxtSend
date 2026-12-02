@@ -56,6 +56,10 @@ import {
   type CreateLeadInput,
 } from "@/lib/data";
 import { getLeadById, searchLeads } from "@/lib/data/leads";
+import {
+  getLinkedInProviderStateWithMode,
+  type LinkedInProviderStateWithMode,
+} from "@/lib/linkedin/state";
 import { normalizeEmail, findDuplicateGroups } from "@/lib/data/duplicates";
 import {
   loadCampaignStats,
@@ -753,14 +757,47 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
 
   // ── ChatGPT expansion: account reads ───────────────────────────────────
 
+  /**
+   * LNK-12/LNK-17: the provider caveat every LinkedIn account payload
+   * carries. `providerState` is the connection state only (never
+   * "demo" — the mode travels separately), and
+   * `linkedinSendingAvailable` is false until a provider is actually
+   * connected, so an AI consumer can never conclude from an account
+   * record alone that LinkedIn sending works.
+   */
+  private linkedinProviderPayload(): {
+    providerState: LinkedInProviderStateWithMode["state"];
+    mode: LinkedInProviderStateWithMode["mode"];
+    linkedinSendingAvailable: boolean;
+  } {
+    const { state, mode } = getLinkedInProviderStateWithMode();
+    return {
+      providerState: state,
+      mode,
+      linkedinSendingAvailable: state === "connected",
+    };
+  }
+
+  /**
+   * LNK-02/LNK-07: what `usedToday` counts — demo counts dispatch
+   * attempts, live counts real sends.
+   */
+  private linkedinUsageKind(): "attempts (demo)" | "sends (live)" {
+    return this.deps.accounts.mode === "demo" ? "attempts (demo)" : "sends (live)";
+  }
+
   private async listLinkedinAccounts(
     workspaceId: string
   ): Promise<MuseConnectorResult> {
     const accounts = await this.deps.accounts.listAccounts(workspaceId);
     const linkedin = accounts.filter((a) => a.channel === "linkedin");
+    const provider = this.linkedinProviderPayload();
+    const usedTodayKind = this.linkedinUsageKind();
     return {
       status: "ok",
       data: {
+        ...provider,
+        usedTodayKind,
         accounts: linkedin.map((a) => ({
           id: a.id,
           displayName: a.display_name,
@@ -771,6 +808,7 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
           warmupStatus: a.warmup_status,
           warmupEnabled: a.warmup_enabled,
           dailyLimits: accountLimits(a),
+          ...provider,
         })),
         total: linkedin.length,
       },
@@ -799,6 +837,7 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
     const usedToday = await this.deps.accounts
       .countLinkedInActionsToday(workspaceId, account.id, dayStartIso)
       .catch(() => null);
+    const provider = this.linkedinProviderPayload();
     return {
       status: "ok",
       data: {
@@ -816,6 +855,8 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
           warmupEnabled: account.warmup_enabled,
           dailyLimits: accountLimits(account),
           usedToday,
+          usedTodayKind: this.linkedinUsageKind(),
+          ...provider,
         },
       },
     };
@@ -855,6 +896,8 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
         usedToday: await this.deps.accounts
           .countLinkedInActionsToday(workspaceId, a.id, dayStartIso)
           .catch(() => null),
+        usedTodayKind: this.linkedinUsageKind(),
+        ...this.linkedinProviderPayload(),
       }))
     );
     const safety = await this.deps.safetySettings
@@ -863,6 +906,7 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
     return {
       status: "ok",
       data: {
+        ...this.linkedinProviderPayload(),
         accounts: perAccount,
         safetySettings: safety,
       },
@@ -1166,6 +1210,7 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
       sent: list.filter((e) => e.status === "sent").length,
       simulated: list.filter((e) => e.status === "simulated").length,
       skipped: list.filter((e) => e.status === "skipped").length,
+      blocked: list.filter((e) => e.status === "blocked").length,
       stopped: list.filter((e) => e.status === "stopped").length,
       executed: list.filter((e) => e.status === "executed").length,
       failed: list.filter((e) => e.status === "failed").length,
@@ -1273,7 +1318,7 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
       )
     ).flat();
     const failed = executions.filter(
-      (e) => e.status === "failed" || e.status === "skipped"
+      (e) => e.status === "failed" || e.status === "blocked" || e.status === "skipped"
     );
     const { page, pageSize } = asPage(input);
     const paged = pageOf(failed, page, pageSize);
@@ -1322,6 +1367,7 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
       sent: list.filter((e) => e.status === "sent").length,
       simulated: list.filter((e) => e.status === "simulated").length,
       skipped: list.filter((e) => e.status === "skipped").length,
+      blocked: list.filter((e) => e.status === "blocked").length,
       stopped: list.filter((e) => e.status === "stopped").length,
       executed: list.filter((e) => e.status === "executed").length,
       failed: list.filter((e) => e.status === "failed").length,
@@ -1344,6 +1390,7 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
       sent: perCampaign.reduce((n, c) => n + c.counts.sent, 0),
       simulated: perCampaign.reduce((n, c) => n + c.counts.simulated, 0),
       skipped: perCampaign.reduce((n, c) => n + c.counts.skipped, 0),
+      blocked: perCampaign.reduce((n, c) => n + c.counts.blocked, 0),
       stopped: perCampaign.reduce((n, c) => n + c.counts.stopped, 0),
       executed: perCampaign.reduce((n, c) => n + c.counts.executed, 0),
       failed: perCampaign.reduce((n, c) => n + c.counts.failed, 0),
@@ -1353,7 +1400,7 @@ export class NxtSendMuseConnectorAdapter implements MuseConnectorAdapter {
       data: {
         campaigns: perCampaign,
         totals,
-        note: "LinkedIn steps are recorded as skipped until an authorized provider exists — a skipped LinkedIn step is never reported as sent.",
+        note: "LinkedIn steps are held as blocked until an authorized provider is connected — a blocked LinkedIn step is never reported as sent.",
       },
     };
   }

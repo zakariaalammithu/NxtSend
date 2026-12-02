@@ -84,6 +84,14 @@ export class FakeLeadsRepository implements LeadsRepository {
   async listLeads(workspaceId: string): Promise<Lead[]> {
     return this.leads.filter((l) => l.workspace_id === workspaceId);
   }
+
+  // Added alongside the interface by the quota feature: the fake is
+  // never quota-blocked.
+  async getLeadQuota(workspaceId: string) {
+    const used = this.leads.filter((l) => l.workspace_id === workspaceId).length;
+    const limit = 10000;
+    return { plan: "growth" as const, limit, used, remaining: Math.max(0, limit - used) };
+  }
   async createLead(workspaceId: string, input: CreateLeadInput): Promise<Lead> {
     const lead: Lead = {
       id: nextId("lead"),
@@ -125,10 +133,16 @@ export class FakeLeadsRepository implements LeadsRepository {
     for (const l of await this.listLeads(workspaceId)) for (const t of l.tags) tags.add(t);
     return Array.from(tags).sort();
   }
-  async renameTag(): Promise<number> { return 0; }
-  async deleteTag(): Promise<number> { return 0; }
-  async applyTag(): Promise<number> { return 0; }
-  async removeTag(): Promise<number> { return 0; }
+  async renameTag(): Promise<{ applied: number; failed: number }> { return { applied: 0, failed: 0 }; }
+  async deleteTag(): Promise<{ applied: number; failed: number }> { return { applied: 0, failed: 0 }; }
+  async applyTag(): Promise<{ applied: number; failed: number }> { return { applied: 0, failed: 0 }; }
+  async removeTag(): Promise<{ applied: number; failed: number }> { return { applied: 0, failed: 0 }; }
+  async listLeadsPage(workspaceId: string, opts: { page?: number; pageSize?: number } = {}): Promise<{ leads: Lead[]; total: number; page: number; pageSize: number }> {
+    const leads = await this.listLeads(workspaceId);
+    const page = opts.page ?? 1;
+    const pageSize = opts.pageSize ?? 10;
+    return { leads: leads.slice((page - 1) * pageSize, page * pageSize), total: leads.length, page, pageSize };
+  }
 }
 
 export class FakeCampaignsRepository implements CampaignsRepository {
@@ -252,8 +266,19 @@ export class FakeCampaignsRepository implements CampaignsRepository {
   async removeEnrollment(campaignId: string, leadId: string): Promise<void> {
     this.enrollments = this.enrollments.filter((e) => !(e.campaign_id === campaignId && e.lead_id === leadId));
   }
-  async listEnrollments(campaignId: string): Promise<EnrollmentRecord[]> {
-    return this.enrollments.filter((e) => e.campaign_id === campaignId);
+  async listEnrollments(campaignId: string, opts?: { limit?: number; offset?: number }): Promise<EnrollmentRecord[]> {
+    const all = this.enrollments.filter((e) => e.campaign_id === campaignId);
+    if (opts?.limit === undefined) return all;
+    return all.slice(opts.offset ?? 0, (opts.offset ?? 0) + opts.limit);
+  }
+  async countEnrollments(campaignId: string): Promise<number> {
+    return this.enrollments.filter((e) => e.campaign_id === campaignId).length;
+  }
+  async listStepVersions(): Promise<Array<{ version: number; steps: never[]; created_at: string }>> {
+    return [];
+  }
+  async restoreStepVersion(): Promise<never[]> {
+    return [];
   }
   async updateEnrollment(enrollmentId: string, patch: { status?: string; current_step?: number; last_step_at?: string | null }): Promise<void> {
     const e = this.enrollments.find((x) => x.id === enrollmentId);
@@ -329,15 +354,29 @@ export class FakeInboxRepository implements InboxRepository {
     const limit = opts.limit ?? total;
     return { conversations: filtered.slice(offset, offset + limit), total };
   }
-  async getThread(workspaceId: string, conversationId: string) {
+  async getThread(workspaceId: string, conversationId: string, opts?: { limit?: number; offset?: number }) {
     const conversation = this.conversations.find(
       (c) => c.id === conversationId && c.workspace_id === workspaceId
     );
     if (!conversation) return null;
-    const messages = this.messages
+    const all = this.messages
       .filter((m) => m.conversation_id === conversationId && m.workspace_id === workspaceId)
       .sort((a, b) => a.sent_at.localeCompare(b.sent_at));
-    return { conversation, messages };
+    const limit = opts?.limit ?? 500;
+    const offset = opts?.offset ?? 0;
+    return { conversation, messages: all.slice(offset, offset + limit), total: all.length };
+  }
+  private drafts = new Map<string, string>();
+  async saveDraft(workspaceId: string, conversationId: string, userId: string, body: string): Promise<void> {
+    const key = `${workspaceId}:${conversationId}:${userId}`;
+    if (!body.trim()) this.drafts.delete(key);
+    else this.drafts.set(key, body);
+  }
+  async getDraft(workspaceId: string, conversationId: string, userId: string): Promise<string | null> {
+    return this.drafts.get(`${workspaceId}:${conversationId}:${userId}`) ?? null;
+  }
+  async deleteDraft(workspaceId: string, conversationId: string, userId: string): Promise<void> {
+    this.drafts.delete(`${workspaceId}:${conversationId}:${userId}`);
   }
   async markConversationRead(workspaceId: string, conversationId: string): Promise<number> {
     let marked = 0;
@@ -503,6 +542,19 @@ export class FakeAccountsRepository implements AccountsRepository {
         find_email: 0,
       }
     );
+  }
+
+  /**
+   * LNK-06: total real LinkedIn sends for the account. The shared
+   * fake has no executions, so the count is 0 — the same fail-closed
+   * reading as the live store on a read error (a panel using this
+   * fake never graduates on wall-clock alone).
+   */
+  async countLinkedInSentTotal(
+    _workspaceId: string,
+    _accountId: string
+  ): Promise<number> {
+    return 0;
   }
 }
 

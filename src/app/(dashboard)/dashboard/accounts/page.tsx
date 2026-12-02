@@ -38,6 +38,7 @@ import type {
 import {
   accountHealthActionHref,
   accountHealthView,
+  getLinkedInProviderState,
   WARMUP_PRESETS,
   WARMUP_PRESET_NOTE,
   cloneSchedule,
@@ -67,20 +68,31 @@ import {
 import { WARMUP_LIMIT_ROWS } from "@/lib/data/audience-source";
 import { Avatar } from "@/components/ui/Avatar";
 
+/**
+ * LNK-08: the chip reads authorization health — `auth_status` plus
+ * a real provider sync (`last_sync_at` + `provider_account_id`) —
+ * never the record's `status` field. A hand-created "connected" row
+ * is "Not verified"; a demo record says so. Only a provider sync
+ * can write auth_status "ok" (see `accountHealthView`).
+ */
 function StatusChip({ account }: { account: ConnectedAccount }) {
   if (account.status === "demo") {
-    return <span className="demo-badge">Demo account</span>;
+    return <span className="demo-badge">Demo record — not verified</span>;
   }
-  if (account.status === "connected") {
+  if (
+    account.auth_status === "ok" &&
+    account.last_sync_at &&
+    account.provider_account_id
+  ) {
     return (
       <span className="inline-flex items-center rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-11 font-medium text-emerald-300">
-        Connected
+        Authorized
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center rounded-full border border-black-600 bg-black-800 px-2 py-0.5 text-11 font-medium text-black-300 capitalize">
-      {account.status}
+    <span className="inline-flex items-center rounded-full border border-black-600 bg-black-800 px-2 py-0.5 text-11 font-medium text-black-300">
+      Not verified
     </span>
   );
 }
@@ -363,12 +375,24 @@ function WarmupPanel({
 
   const now = new Date();
   const state = warmupStateOf(account);
-  const status = deriveStatus(state, now);
+  // LNK-06: graduation requires ≥1 real send — the panel passes the
+  // account's counted real sends (same rule as the executor gate).
+  // While the count is still loading it is treated as 0 (fail-closed:
+  // no graduation without evidence of a real send).
+  const [realSentTotal, setRealSentTotal] = React.useState<number | null>(null);
+  const status = deriveStatus(state, now, realSentTotal ?? 0);
   const day = phaseDay(state, now);
   const totalDays = scheduleTotalDays(state.schedule);
   const position = currentPhase(state, now);
-  const caps = effectiveCaps(state, now);
+  const caps = effectiveCaps(state, now, realSentTotal ?? 0);
   const progress = usage ? warmupProgress(state, usage, now) : null;
+  // LNK-06: a warm-up program cannot send while no LinkedIn
+  // provider is connected — it is scheduled, not sending, and it
+  // graduates only after at least one real send.
+  const linkedinProviderConnected = React.useMemo(
+    () => getLinkedInProviderState() === "connected",
+    []
+  );
 
   // Today's usage from the same counter the executor gate uses.
   React.useEffect(() => {
@@ -390,9 +414,28 @@ function WarmupPanel({
     };
   }, [accountsRepo, workspaceId, account.id, usageBump]);
 
+  // LNK-06: the account's counted real sends — the graduation gate.
+  // Loaded alongside today's usage; a failed read counts as 0.
+  React.useEffect(() => {
+    let cancelled = false;
+    accountsRepo
+      .countLinkedInSentTotal(workspaceId, account.id)
+      .then((total) => {
+        if (!cancelled) setRealSentTotal(total);
+      })
+      .catch(() => {
+        if (!cancelled) setRealSentTotal(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountsRepo, workspaceId, account.id, usageBump]);
+
   // Lazy graduation, panel side: when the derived status is
   // "graduated" but the stored one is not, persist the transition so
-  // the record catches up (the executor gate does the same).
+  // the record catches up (the executor gate does the same). The
+  // derived status already carries the LNK-06 real-send gate, so an
+  // elapsed-but-never-sent program never reaches this branch.
   React.useEffect(() => {
     if (graduationRef.current) return;
     if (status === "graduated" && account.warmup_status !== "graduated") {
@@ -498,6 +541,16 @@ function WarmupPanel({
           right now — the program and its day count are kept as shown.
         </p>
       )}
+
+      {(status === "warming" || status === "paused") &&
+        !linkedinProviderConnected && (
+          <p className="text-12 text-amber-200/90">
+            Scheduled — no sends yet: no LinkedIn provider is connected,
+            so this program cannot send. Its graduation clock is paused
+            while blocked — it graduates only after at least one real
+            send, never on wall-clock alone.
+          </p>
+        )}
 
       {status === "not_started" ? (
         <div className="space-y-3">
@@ -633,10 +686,16 @@ function WarmupPanel({
             </div>
           )}
 
-          {/* Today vs effective caps — the gate's own counter */}
+          {/* Today vs effective caps — the gate's own counter.
+              LNK-02/LNK-07: demo counts dispatch attempts, live
+              counts real sends — the label says which. */}
           <div data-testid={`warmup-today-${account.id}`}>
             <p className="text-12 font-medium text-black-300 mb-2">
-              Today (UTC) — sent vs effective cap
+              Today (UTC) —{" "}
+              {account.status === "demo"
+                ? "attempts (demo)"
+                : "sends (live)"}{" "}
+              vs effective cap
             </p>
             <div className="space-y-2">
               {WARMUP_LIMIT_ROWS.map((row) => {
@@ -802,6 +861,15 @@ function WarmupPanel({
               </p>
               {WARMUP_LIMIT_ROWS.map((row) => {
                 const pinned = state.overrides?.[row.key];
+                // LNK-05/LNK-14: like / profile view / endorse have no
+                // provider action yet, so their caps cannot be
+                // enforced — the editors stay gated until the adapter
+                // implements them. (find_email stays editable as a
+                // stored limit only; see its note in the usage list.)
+                const actionBlocked =
+                  row.key === "profile_views" ||
+                  row.key === "like_post" ||
+                  row.key === "endorse_skills";
                 return (
                   <div
                     key={row.key}
@@ -813,6 +881,12 @@ function WarmupPanel({
                     <input
                       type="number"
                       min={0}
+                      disabled={actionBlocked || busy}
+                      title={
+                        actionBlocked
+                          ? "Not available — this LinkedIn action has no provider implementation yet, so its cap cannot be enforced."
+                          : undefined
+                      }
                       value={
                         overrideDraft[row.key] ??
                         (typeof pinned === "number" ? String(pinned) : "")
@@ -834,7 +908,7 @@ function WarmupPanel({
                     <button
                       type="button"
                       className={btnCls}
-                      disabled={busy}
+                      disabled={actionBlocked || busy}
                       onClick={() => {
                         const raw = overrideDraft[row.key];
                         const value =
@@ -859,6 +933,11 @@ function WarmupPanel({
                     >
                       Set
                     </button>
+                    {actionBlocked && (
+                      <span className="text-11 text-black-500">
+                        Not available — no provider action yet.
+                      </span>
+                    )}
                     {typeof pinned === "number" && (
                       <button
                         type="button"

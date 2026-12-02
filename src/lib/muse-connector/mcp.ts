@@ -78,7 +78,7 @@ export const MCP_BODY_LIMIT_BYTES = 64 * 1024;
  */
 export const MCP_SERVER_INSTRUCTIONS =
   "Confirm the exact lead, campaign, or conversation ID with the user before changing or deleting anything — never guess an ID. " +
-  "LinkedIn sends are NOT supported: no tool sends LinkedIn connection requests or messages, and LinkedIn steps are recorded as skipped. " +
+  "LinkedIn sends are NOT supported: no tool sends LinkedIn connection requests or messages, and LinkedIn steps are held as blocked until an authorized provider is connected — never sent, never silently skipped. " +
   "Destructive actions (delete a lead or campaign, send an email) need the user's explicit confirmation every time. " +
   "All data is scoped to the connected workspace only. " +
   "Use search to find leads and campaigns by name, then fetch one record by id for detail. " +
@@ -98,7 +98,7 @@ export const MCP_SERVER_INSTRUCTIONS =
  */
 export const MCP_CLAUDE_SERVER_INSTRUCTIONS =
   "Confirm the exact lead, campaign, or conversation ID with the user before changing or deleting anything — never guess an ID. " +
-  "LinkedIn sends are NOT supported: no tool sends LinkedIn connection requests or messages, and LinkedIn steps are recorded as skipped. " +
+  "LinkedIn sends are NOT supported: no tool sends LinkedIn connection requests or messages, and LinkedIn steps are held as blocked until an authorized provider is connected — never sent, never silently skipped. " +
   "Destructive actions (delete a lead or campaign, send an email) need the user's explicit confirmation every time. " +
   "All data is scoped to the connected workspace only. " +
   "Use search to find leads and campaigns by name, then fetch one record by id for detail. " +

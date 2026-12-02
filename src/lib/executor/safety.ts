@@ -7,13 +7,13 @@
  * row) and today's counted usage, then asks here whether a LinkedIn
  * step may proceed.
  *
- * Time discipline (same as the warm-up engine): UTC throughout — the
- * codebase has no workspace-timezone concept. The working window is
- * [start, end): the start minute is inside, the end minute is
- * outside. An end <= start is an EMPTY window (never within hours),
- * not an overnight window — an owner who wants overnight sending
- * must widen the window explicitly, and a mis-typed end can never
- * silently open the whole night.
+ * Time discipline (same as the warm-up engine): the working window
+ * is read in the workspace timezone (WF-16, `settings.timezone`,
+ * default "UTC"). The window is [start, end): the start minute is
+ * inside, the end minute is outside. An end <= start is an EMPTY
+ * window (never within hours), not an overnight window — an owner
+ * who wants overnight sending must widen the window explicitly, and
+ * a mis-typed end can never silently open the whole night.
  *
  * Honesty: this gate only DEFERS. It never sends anything and never
  * changes the LinkedIn-skipped behaviour — a step the gate allows is
@@ -22,6 +22,7 @@
  */
 
 import type { SafetySettings } from "@/lib/data/safety-settings";
+import { isWithinWorkingWindowInTimezone } from "@/lib/data/campaigns";
 
 /** The settings fields the gate reads (structural — the repository type satisfies this). */
 export interface SafetyWindowSettings {
@@ -30,6 +31,8 @@ export interface SafetyWindowSettings {
   working_hours_end: string;
   working_days: number[];
   ramp_up_enabled: boolean;
+  /** WF-16: IANA timezone the window is read in; absent/UTC = the old UTC behaviour. */
+  timezone?: string;
 }
 
 export type { SafetySettings };
@@ -70,15 +73,27 @@ export function isoWeekday(date: Date): number {
 
 /**
  * True when `now` falls inside the workspace working window: the
- * ISO weekday is one of the working days AND the UTC time is within
- * [start, end). False when the window is empty (end <= start), when
- * the day is not a working day, or when either time is unusable
- * (fail-closed: an unusable window defers, it never opens).
+ * ISO weekday is one of the working days AND the time is within
+ * [start, end) — read in the workspace timezone (WF-16; default
+ * "UTC" preserves the old behaviour). False when the window is empty
+ * (end <= start), when the day is not a working day, or when either
+ * time is unusable (fail-closed: an unusable window defers, it never
+ * opens).
  */
 export function isWithinWorkingWindow(
   now: Date,
   settings: SafetyWindowSettings
 ): boolean {
+  const timeZone = settings.timezone ?? "UTC";
+  if (timeZone !== "UTC") {
+    return isWithinWorkingWindowInTimezone(
+      now,
+      settings.working_hours_start,
+      settings.working_hours_end,
+      settings.working_days,
+      timeZone
+    );
+  }
   if (!settings.working_days.includes(isoWeekday(now))) return false;
   const start = parseTimeToMinutes(settings.working_hours_start);
   const end = parseTimeToMinutes(settings.working_hours_end);
@@ -91,12 +106,16 @@ export function isWithinWorkingWindow(
 /** ISO weekday number (1 = Monday … 7 = Sunday) → short label. */
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-/** Human-readable window, e.g. "09:00–18:00, Mon, Tue, Wed, Thu, Fri". */
+/** Human-readable window, e.g. "09:00–18:00, Mon, Tue, Wed, Thu, Fri (Asia/Dhaka)". */
 export function describeWorkingWindow(settings: SafetyWindowSettings): string {
   const days = settings.working_days
     .map((d) => WEEKDAY_LABELS[d - 1] ?? String(d))
     .join(", ");
-  return `${settings.working_hours_start}–${settings.working_hours_end}, ${days}`;
+  const zone =
+    settings.timezone && settings.timezone !== "UTC"
+      ? ` (${settings.timezone})`
+      : "";
+  return `${settings.working_hours_start}–${settings.working_hours_end}, ${days}${zone}`;
 }
 
 export type SafetyGateReason = "ok" | "outside_working_hours" | "over_daily_cap";

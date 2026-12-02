@@ -38,21 +38,34 @@ export interface AccountHealthView {
 
 type HealthFields = Pick<
   ConnectedAccount,
-  "auth_status" | "last_sync_at" | "last_error"
+  "auth_status" | "last_sync_at" | "last_error" | "provider_account_id"
 >;
 
 export function accountHealthView(account: HealthFields): AccountHealthView {
   switch (account.auth_status) {
     case "ok":
+      // LNK-08: "ok" counts as verified ONLY when a provider sync
+      // actually wrote it (last_sync_at + provider_account_id). A
+      // hand-created row with auth_status "ok" and no sync is "Not
+      // verified", never "Authorized"/"Connected".
+      if (account.last_sync_at && account.provider_account_id) {
+        return {
+          authStatus: "ok",
+          label: "Authorized",
+          description: "The provider last reported this account authorized.",
+          tone: "ok",
+          action: "none",
+          actionLabel: null,
+        };
+      }
       return {
         authStatus: "ok",
-        label: "Authorized",
-        description: account.last_sync_at
-          ? "The provider last reported this account authorized."
-          : "Recorded as authorized. No provider sync has been recorded yet.",
-        tone: "ok",
-        action: "none",
-        actionLabel: null,
+        label: "Not verified",
+        description:
+          "Recorded as authorized, but no provider sync has verified it yet — this has not been confirmed with a provider.",
+        tone: "warning",
+        action: "review",
+        actionLabel: "Review connection",
       };
     case "needs_reconnect":
       return {

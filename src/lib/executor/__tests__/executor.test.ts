@@ -16,6 +16,12 @@ import type {
   SendEmailResult,
 } from "@/lib/email/types";
 import type { ProviderState } from "@/lib/env";
+import type {
+  LinkedInActionResult,
+  LinkedInCapabilities,
+  LinkedInEngagementInput,
+  LinkedInProviderAdapter,
+} from "@/lib/linkedin";
 
 /**
  * Executor tests — fake store + fake adapter, no I/O. The fake store
@@ -82,6 +88,8 @@ const CAMPAIGN: ExecutorCampaign = {
   name: "Test campaign",
   type: "email",
   status: "active",
+  sender_account_id: "acc_li",
+  email_account_id: "acc_em",
 };
 
 type RecordedInput = InsertMessageInput & { campaign_id?: string | null };
@@ -246,11 +254,83 @@ function setup(simulated = false) {
   return { store, adapter };
 }
 
+/**
+ * Fake CONNECTED LinkedIn adapter (LNK-01): connection requests +
+ * messages dispatch with a provider id; like / view / endorse have
+ * no capability (LNK-05) and refuse.
+ */
+class FakeLinkedInAdapter implements LinkedInProviderAdapter {
+  readonly provider = "fake-linkedin";
+  readonly providerLabel = "Fake LinkedIn (test)";
+  state: ProviderState = "connected";
+  calls: Array<{ kind: string; input: unknown }> = [];
+  getState(): ProviderState {
+    return this.state;
+  }
+  getCapabilities(): LinkedInCapabilities {
+    return {
+      connection_request: true,
+      linkedin_message: true,
+      like_post: false,
+      view_profile: false,
+      endorse_skills: false,
+    };
+  }
+  private ok(): LinkedInActionResult {
+    return {
+      ok: true,
+      providerMessageId: "li_msg_1",
+      message: "LinkedIn action accepted by provider (message ID li_msg_1).",
+    };
+  }
+  private refusal(): LinkedInActionResult {
+    return {
+      ok: false,
+      state: "configuration_required",
+      code: "provider_not_configured",
+      message: "This LinkedIn action has no provider implementation yet.",
+    };
+  }
+  async sendMessage(input: unknown) {
+    this.calls.push({ kind: "message", input });
+    return this.ok();
+  }
+  async sendConnectionRequest(input: unknown) {
+    this.calls.push({ kind: "connection_request", input });
+    return this.ok();
+  }
+  async likePost(_input: LinkedInEngagementInput) {
+    return this.refusal();
+  }
+  async viewProfile(_input: LinkedInEngagementInput) {
+    return this.refusal();
+  }
+  async endorseSkills(_input: LinkedInEngagementInput) {
+    return this.refusal();
+  }
+  async getAccountHealth(account: {
+    id: string;
+    auth_status: "ok" | "needs_reconnect" | "expired" | "error" | "not_connected";
+    last_sync_at: string | null;
+    last_error: string | null;
+  }) {
+    return {
+      accountId: account.id,
+      authStatus: account.auth_status,
+      lastSyncAt: account.last_sync_at,
+      lastError: account.last_error,
+      verifiedLive: true,
+      detail: "Fake provider health.",
+    };
+  }
+}
+
 const run = (
   store: FakeStore,
   adapter: FakeAdapter,
-  now: Date = NOW
-) => executeDueSteps({ store, adapter, now }, { workspaceId: WS });
+  now: Date = NOW,
+  linkedinAdapter: LinkedInProviderAdapter = new FakeLinkedInAdapter()
+) => executeDueSteps({ store, adapter, linkedinAdapter, now }, { workspaceId: WS });
 
 describe("executeDueSteps — sending", () => {
   it("sends a due email step with personalization rendered and advances the enrollment", async () => {
@@ -495,7 +575,7 @@ describe("executeDueSteps — limits, channels, idempotency", () => {
     ).toBe(true);
   });
 
-  it("records LinkedIn steps as skipped (never sent, never simulated) and advances", async () => {
+  it("dispatches a LinkedIn step through the connected adapter and advances", async () => {
     const { store, adapter } = setup();
     const enrollment = makeEnrollment();
     store.enrollments = [enrollment];
@@ -509,21 +589,56 @@ describe("executeDueSteps — limits, channels, idempotency", () => {
 
     const summary = await run(store, adapter);
 
-    expect(summary.skippedLinkedIn).toBe(1);
-    expect(summary.sent).toBe(0);
-    expect(summary.simulated).toBe(0);
+    expect(summary.sent).toBe(1);
+    expect(summary.blockedLinkedIn).toBe(0);
+    expect(summary.skippedLinkedIn).toBe(0);
     expect(adapter.calls).toHaveLength(0);
-    expect(store.messages).toHaveLength(0);
+    // Recorded through the message store with the provider's outcome.
+    expect(store.messages).toHaveLength(1);
+    expect(store.messages[0].channel).toBe("linkedin");
+    expect(store.messages[0].status).toBe("sent");
+    expect(store.messages[0].provider_message_id).toBe("li_msg_1");
     const claim = store.onlyClaim();
-    expect(claim.status).toBe("skipped");
+    expect(claim.status).toBe("sent");
     expect(claim.channel).toBe("linkedin");
-    expect(claim.detail).toContain("no authorized LinkedIn provider");
+    expect(claim.provider_message_id).toBe("li_msg_1");
     expect(enrollment.current_step).toBe(1);
     expect(enrollment.status).toBe("completed");
   });
 
+  it("blocks a LinkedIn step when no provider is connected (default adapter) — nothing claimed, nothing advanced", async () => {
+    const { store, adapter } = setup();
+    const enrollment = makeEnrollment();
+    store.enrollments = [enrollment];
+    store.stepsByCampaign.set("camp_1", [
+      makeStep({
+        step_type: "connection_request",
+        subject: undefined,
+        content: "Hi {{first_name}}",
+      }),
+    ]);
+
+    // No linkedinAdapter passed: the default NotConfigured adapter
+    // (state "demo" in this env) blocks the step.
+    const summary = await executeDueSteps(
+      { store, adapter, now: NOW },
+      { workspaceId: WS }
+    );
+
+    expect(summary.blockedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(0);
+    expect(store.claims.size).toBe(0);
+    expect(store.messages).toHaveLength(0);
+    expect(enrollment.current_step).toBe(0);
+    expect(enrollment.status).toBe("active");
+    expect(enrollment.last_step_at).toBeNull();
+    expect(
+      store.activities.some((a) => a.action === "step_blocked_provider")
+    ).toBe(true);
+  });
+
   it.each(["like_post", "view_profile", "endorse_skills"] as const)(
-    "records the Closely touch step %s as skipped (LinkedIn channel) and advances",
+    "blocks the Closely touch step %s (no adapter capability, LNK-05) — never skipped, never dispatched",
     async (stepType) => {
       const { store, adapter } = setup();
       const enrollment = makeEnrollment();
@@ -534,18 +649,14 @@ describe("executeDueSteps — limits, channels, idempotency", () => {
 
       const summary = await run(store, adapter);
 
-      expect(summary.skippedLinkedIn).toBe(1);
+      expect(summary.blockedLinkedIn).toBe(1);
       expect(summary.sent).toBe(0);
-      expect(summary.simulated).toBe(0);
+      expect(summary.skippedLinkedIn).toBe(0);
       expect(adapter.calls).toHaveLength(0);
       expect(store.messages).toHaveLength(0);
-      const claim = store.onlyClaim();
-      expect(claim.status).toBe("skipped");
-      expect(claim.channel).toBe("linkedin");
-      expect(claim.step_type).toBe(stepType);
-      expect(claim.detail).toContain("no authorized LinkedIn provider");
-      expect(enrollment.current_step).toBe(1);
-      expect(enrollment.status).toBe("completed");
+      expect(store.claims.size).toBe(0);
+      expect(enrollment.current_step).toBe(0);
+      expect(enrollment.status).toBe("active");
     }
   );
 

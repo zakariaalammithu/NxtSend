@@ -30,11 +30,14 @@ import type {
   LinkedInAccountHealth,
   LinkedInAccountRef,
   LinkedInActionResult,
+  LinkedInCapabilities,
   LinkedInConnectionRequestInput,
+  LinkedInEngagementInput,
   LinkedInProviderAdapter,
   LinkedInSendMessageInput,
   ProviderState,
 } from "./types";
+import { NO_LINKEDIN_CAPABILITIES } from "./types";
 
 export interface NotConfiguredLinkedInDeps {
   env?: LinkedInEnv;
@@ -52,6 +55,15 @@ export class NotConfiguredLinkedInAdapter implements LinkedInProviderAdapter {
 
   getState(): ProviderState {
     return describeLinkedInProvider(this.deps.env, this.deps.mode).state;
+  }
+
+  /**
+   * No LinkedIn action is implemented behind this adapter (LNK-05):
+   * every capability is false, so the executor blocks every LinkedIn
+   * step type instead of dispatching or skipping it.
+   */
+  getCapabilities(): LinkedInCapabilities {
+    return { ...NO_LINKEDIN_CAPABILITIES };
   }
 
   private refusal(): LinkedInActionResult {
@@ -73,6 +85,27 @@ export class NotConfiguredLinkedInAdapter implements LinkedInProviderAdapter {
 
   async sendConnectionRequest(
     _input: LinkedInConnectionRequestInput
+  ): Promise<LinkedInActionResult> {
+    void _input; // refused before any input is read — see the header
+    return this.refusal();
+  }
+
+  async likePost(
+    _input: LinkedInEngagementInput
+  ): Promise<LinkedInActionResult> {
+    void _input; // refused before any input is read — see the header
+    return this.refusal();
+  }
+
+  async viewProfile(
+    _input: LinkedInEngagementInput
+  ): Promise<LinkedInActionResult> {
+    void _input; // refused before any input is read — see the header
+    return this.refusal();
+  }
+
+  async endorseSkills(
+    _input: LinkedInEngagementInput
   ): Promise<LinkedInActionResult> {
     void _input; // refused before any input is read — see the header
     return this.refusal();

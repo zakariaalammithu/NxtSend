@@ -15,6 +15,12 @@ import type {
   SendEmailResult,
 } from "@/lib/email/types";
 import type { ProviderState } from "@/lib/env";
+import type {
+  LinkedInActionResult,
+  LinkedInCapabilities,
+  LinkedInEngagementInput,
+  LinkedInProviderAdapter,
+} from "@/lib/linkedin";
 import {
   emptyWarmupUsage,
   startTransition,
@@ -125,6 +131,7 @@ class FakeStore implements ExecutorStore {
   warmupStates = new Map<string, AccountWarmupState>();
   baseUsage = new Map<string, WarmupUsageCounts>();
   countCalls = 0;
+  sentTotal = 0;
   persisted: Array<{ accountId: string; patch: WarmupProgramPatch; entry: WarmupHistoryEntry }> = [];
   private seq = 0;
 
@@ -216,6 +223,9 @@ class FakeStore implements ExecutorStore {
   async getAccountWarmupState(_ws: string, accountId: string) {
     return this.warmupStates.get(accountId) ?? null;
   }
+  async countLinkedInSentTotal(_ws: string, _accountId: string) {
+    return this.sentTotal;
+  }
   async countLinkedInActionsToday(
     _ws: string,
     accountId: string,
@@ -295,8 +305,81 @@ function setup(opts: {
   return { store, adapter: new FakeAdapter() };
 }
 
-const run = (store: FakeStore, adapter: FakeAdapter) =>
-  executeDueSteps({ store, adapter, now: NOW }, { workspaceId: WS });
+
+/** Fake CONNECTED LinkedIn adapter (LNK-01): connection requests +
+ *  messages dispatch with a provider id; like / view / endorse have
+ *  no capability (LNK-05). */
+class FakeLinkedInAdapter implements LinkedInProviderAdapter {
+  readonly provider = "fake-linkedin";
+  readonly providerLabel = "Fake LinkedIn (test)";
+  state: ProviderState = "connected";
+  calls: Array<{ kind: string; input: unknown }> = [];
+  getState(): ProviderState {
+    return this.state;
+  }
+  getCapabilities(): LinkedInCapabilities {
+    return {
+      connection_request: true,
+      linkedin_message: true,
+      like_post: false,
+      view_profile: false,
+      endorse_skills: false,
+    };
+  }
+  private ok(): LinkedInActionResult {
+    return {
+      ok: true,
+      providerMessageId: "li_msg_1",
+      message: "LinkedIn action accepted by provider (message ID li_msg_1).",
+    };
+  }
+  private refusal(): LinkedInActionResult {
+    return {
+      ok: false,
+      state: "configuration_required",
+      code: "provider_not_configured",
+      message: "This LinkedIn action has no provider implementation yet.",
+    };
+  }
+  async sendMessage(input: unknown) {
+    this.calls.push({ kind: "message", input });
+    return this.ok();
+  }
+  async sendConnectionRequest(input: unknown) {
+    this.calls.push({ kind: "connection_request", input });
+    return this.ok();
+  }
+  async likePost(_input: LinkedInEngagementInput) {
+    return this.refusal();
+  }
+  async viewProfile(_input: LinkedInEngagementInput) {
+    return this.refusal();
+  }
+  async endorseSkills(_input: LinkedInEngagementInput) {
+    return this.refusal();
+  }
+  async getAccountHealth(account: {
+    id: string;
+    auth_status: "ok" | "needs_reconnect" | "expired" | "error" | "not_connected";
+    last_sync_at: string | null;
+    last_error: string | null;
+  }) {
+    return {
+      accountId: account.id,
+      authStatus: account.auth_status,
+      lastSyncAt: account.last_sync_at,
+      lastError: account.last_error,
+      verifiedLive: true,
+      detail: "Fake provider health.",
+    };
+  }
+}
+
+const run = (
+  store: FakeStore,
+  adapter: FakeAdapter,
+  linkedinAdapter: LinkedInProviderAdapter = new FakeLinkedInAdapter()
+) => executeDueSteps({ store, adapter, linkedinAdapter, now: NOW }, { workspaceId: WS });
 
 describe("warm-up gate", () => {
   it("cap trips mid-scan: dispatches up to the cap, defers the rest WITHOUT claiming", async () => {
@@ -308,7 +391,7 @@ describe("warm-up gate", () => {
     });
     const summary = await run(store, adapter);
 
-    expect(summary.skippedLinkedIn).toBe(2);
+    expect(summary.sent).toBe(2);
     expect(summary.warmupDeferred).toBe(2);
     expect(store.claimInputs).toHaveLength(2);
     // Deferred enrollments never advanced — their steps stay due.
@@ -333,7 +416,7 @@ describe("warm-up gate", () => {
     await run(store, adapter);
     const second = await run(store, adapter);
     expect(second.warmupDeferred).toBe(2);
-    expect(second.skippedLinkedIn).toBe(0);
+    expect(second.sent).toBe(0);
     expect(store.claimInputs).toHaveLength(2);
   });
 
@@ -345,7 +428,7 @@ describe("warm-up gate", () => {
     });
     const summary = await run(store, adapter);
     expect(summary.warmupDeferred).toBe(0);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(1);
   });
 
   it("paused programs are never gated", async () => {
@@ -356,7 +439,7 @@ describe("warm-up gate", () => {
     const { store, adapter } = setup({ state: paused, baseConnections: 99 });
     const summary = await run(store, adapter);
     expect(summary.warmupDeferred).toBe(0);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(1);
     expect(store.countCalls).toBe(0);
   });
 
@@ -369,7 +452,7 @@ describe("warm-up gate", () => {
       const { store, adapter } = setup({ state, baseConnections: 99 });
       const summary = await run(store, adapter);
       expect(summary.warmupDeferred).toBe(0);
-      expect(summary.skippedLinkedIn).toBe(1);
+      expect(summary.sent).toBe(1);
     }
   });
 
@@ -387,7 +470,7 @@ describe("warm-up gate", () => {
       enrollmentCount: 2,
     });
     const summary = await run(store, adapter);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(1);
     expect(summary.warmupDeferred).toBe(1);
     const deferral = store.activities.find(
       (a) => a.action === "step_deferred_warmup"
@@ -404,17 +487,19 @@ describe("warm-up gate", () => {
       enrollmentCount: 2,
     });
     const summary = await run(store, adapter);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(1);
     expect(summary.warmupDeferred).toBe(1);
   });
 
   it("graduation boundary: an elapsed schedule is lazily graduated and never gated", async () => {
-    // Conservative started 21 days ago → Day 22 > 21 days total.
+    // Conservative started 21 days ago → Day 22 > 21 days total,
+    // and the account has real sends behind it (LNK-06).
     const state = warmingState({}, "conservative", daysBefore(21));
     const { store, adapter } = setup({ state, baseConnections: 99 });
+    store.sentTotal = 3;
     const summary = await run(store, adapter);
     expect(summary.warmupDeferred).toBe(0);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(1);
     // The graduation was persisted exactly once, as a system action.
     expect(store.persisted).toHaveLength(1);
     expect(store.persisted[0].patch.status).toBe("graduated");
@@ -433,16 +518,18 @@ describe("warm-up gate", () => {
       undefined;
     const summary = await run(store, adapter);
     expect(summary.warmupDeferred).toBe(0);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(1);
   });
 
-  it("a campaign with no sender account is never gated", async () => {
+  it("a campaign with no sender account is blocked, never gated or sent", async () => {
     const { store, adapter } = setup({ baseConnections: 99 });
     const campaign = store.campaigns.get("camp_1")!;
     store.campaigns.set("camp_1", { ...campaign, sender_account_id: null });
     const summary = await run(store, adapter);
     expect(summary.warmupDeferred).toBe(0);
-    expect(summary.skippedLinkedIn).toBe(1);
+    expect(summary.blockedLinkedIn).toBe(1);
+    expect(summary.sent).toBe(0);
+    expect(store.claimInputs).toHaveLength(0);
   });
 });
 

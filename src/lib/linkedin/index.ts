@@ -19,10 +19,15 @@ import type { LinkedInProviderAdapter } from "./types";
 export * from "./types";
 export {
   getLinkedInProviderState,
+  getLinkedInProviderStateWithMode,
   isLinkedInCredentialsPresent,
   describeLinkedInProvider,
 } from "./state";
-export type { LinkedInEnv, LinkedInProviderDescription } from "./state";
+export type {
+  LinkedInEnv,
+  LinkedInProviderDescription,
+  LinkedInProviderStateWithMode,
+} from "./state";
 export { NotConfiguredLinkedInAdapter } from "./not-configured";
 export type { NotConfiguredLinkedInDeps } from "./not-configured";
 export { accountHealthView, accountHealthActionHref } from "./health";

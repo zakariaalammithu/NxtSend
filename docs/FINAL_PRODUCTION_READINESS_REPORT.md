@@ -139,4 +139,4 @@ All commits are on `main` of `zakariaalammithu/NxtSend` (pushed with the v2 depl
 | `80a0a1b4ecbfe783d3f94dc7307cc56bcc45b30d` | fix(platform): SSRF guard, CSP, adapter probes, draft/launch endpoints, CI, marketplace copy |
 | `71104085cf49ffb375e2023314fca9f8bf691f60` | docs: setup guide, final readiness report, issue inventory, audit record |
 
-Remote HEAD verified after pushing: `71104085cf49ffb375e2023314fca9f8bf691f60` (`git ls-remote origin main` = local HEAD, 2026-12-03). All six commits above are on `main` of `zakariaalammithu/NxtSend`.
+Remote HEAD was verified after each push (`git ls-remote origin main` equal to local HEAD at push time). The docs commit above is `7110408`; the follow-up commit recording these hashes is the HEAD at delivery — see the delivery message for its hash and the final `ls-remote` verification.

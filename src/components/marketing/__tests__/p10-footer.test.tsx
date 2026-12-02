@@ -75,14 +75,17 @@ describe("P10 footer — structure", () => {
     ]);
   });
 
-  it("Resources links support, academy and the support-page guides", () => {
+  it("Resources links support, academy and the FAQ anchor", () => {
     const resources = FOOTER_COLUMNS.find((c) => c.title === "Resources")!;
+    // UI-01: the "Getting Started" (/support#getting-started) and
+    // "Campaign Setup" (/support#campaigns) links are gone — those
+    // sections do not exist on the support page (only id="faq"), and
+    // retargeting both to /support#faq would triple-link one anchor
+    // and break the no-duplicate-hrefs rule below.
     expect(resources.links).toEqual([
       { label: "Help & Support", href: "/support" },
       { label: "Academy", href: "/academy" },
       { label: "FAQ", href: "/support#faq" },
-      { label: "Getting Started", href: "/support#getting-started" },
-      { label: "Campaign Setup", href: "/support#campaigns" },
       { label: "Contact Us", href: "/contact" },
     ]);
   });

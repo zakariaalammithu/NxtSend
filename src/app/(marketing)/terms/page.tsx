@@ -6,14 +6,14 @@ import { Scale, Mail } from "lucide-react";
 export const metadata: Metadata = {
   title: "Terms of Service",
   description:
-    "The terms governing use of the NxtSend outreach platform: accounts, acceptable use, per-seat subscriptions billed through Stripe, campaigns and messaging responsibilities, and third-party services.",
+    "The terms governing use of the NxtSend outreach platform: accounts, acceptable use, flat-rate monthly subscriptions billed through Stripe, campaigns and messaging responsibilities, and third-party services.",
 };
 
 /**
  * Terms of Service (P8 rewrite). Grounded only in how the service
- * actually works today: per-seat subscriptions billed through Stripe
- * (Seat $49/mo; Agency from $499/mo for 20 seats + $20 per extra seat;
- * Avatars $387/mo; yearly billing at −25%), plan usage limits instead
+ * actually works today: flat-rate monthly subscriptions billed
+ * through Stripe (Free $0; Starter $49/mo; Growth $149/mo; Agency
+ * $299/mo; yearly billing at −25%), plan usage limits instead
  * of any credit balance, LinkedIn sending dependent on an authorised
  * connected provider, and the processors named in the Privacy Policy.
  * Deliberately absent: claims the product cannot back (proxy or
@@ -103,7 +103,7 @@ export default function TermsPage() {
               4. Subscriptions, Billing and Plans
             </h2>
             <p>
-              <strong>Plans and pricing:</strong> NxtSend is sold as per-seat subscriptions. Outreach seats are $49 per seat per month; the Agency plan starts at $499 per month including 20 seats, with additional seats at $20 per seat per month; Avatars are $387 per month including 3 profiles. Where yearly billing is offered, it is priced at a 25% discount to the monthly figures. Prices shown on the pricing page at the time of purchase apply to your subscription.
+              <strong>Plans and pricing:</strong> NxtSend is sold as flat-rate monthly subscriptions: Free $0, Starter $49, Growth $149, and Agency $299 per month. Where yearly billing is offered, it is priced at a 25% discount to the monthly figures (Starter $441 a year, Growth $1,341 a year, Agency $2,691 a year). Prices shown on the pricing page at the time of purchase apply to your subscription.
             </p>
             <p>
               <strong>Usage limits, not credits:</strong> Plans carry usage limits (for example lead, sending and account volumes) that are shown in your dashboard against your actual usage. NxtSend does not sell credits or maintain a prepaid balance for your account.

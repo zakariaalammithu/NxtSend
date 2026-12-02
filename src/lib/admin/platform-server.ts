@@ -71,7 +71,9 @@ import {
 } from "./health-core";
 import { getIntegrationStatuses } from "@/lib/integrations-center/status";
 import { getEmailState } from "@/lib/email/state";
-import { getBillingState } from "@/lib/billing/state";
+import { getBillingState, getStripePriceId } from "@/lib/billing/state";
+import { resolveWorkspaceEntitlement } from "@/lib/billing/entitlement";
+import { getStripeClient } from "@/lib/billing/stripe-client";
 import {
   isMuseMcpEnabled,
   getMusePublicUrl,
@@ -89,7 +91,12 @@ import {
 } from "@/lib/integrations/rest/config";
 import { listProviderDisabledFlags } from "@/lib/admin/integration-monitoring";
 import { isN8nEnabled, getN8nBaseUrl } from "@/lib/integrations-center/status";
-import { PLAN_CATALOG } from "@/lib/billing/plans";
+import {
+  priceSummaryForPlan,
+  resolveBillingInterval,
+  subscriptionCountsTowardMrr,
+  type BillingInterval,
+} from "@/lib/billing/plans";
 import {
   mapBillingEventToTransaction,
   type BillingEventRowLike,
@@ -646,10 +653,15 @@ export async function getUsageOverview(mode: DataMode): Promise<WorkspaceUsageRo
   if (error) throw new Error(`Failed to load usage records: ${error.message}`);
 
   const { data: workspaces } = await admin.from("workspaces").select("id, name, plan");
+  // MISC-01: the displayed plan comes from resolveWorkspaceEntitlement
+  // (subscriptions table), NOT from workspaces.plan — that column is
+  // client-writable, so trusting it here would show a self-upgraded
+  // "pro" for a workspace with no paid subscription (SEC-01). A
+  // workspace with no subscription row displays as "free".
   const wsById = new Map(
     (workspaces ?? []).map((w) => {
       const r = w as Record<string, unknown>;
-      return [String(r.id), { name: String(r.name ?? "Workspace"), plan: (r.plan as PlanType) ?? "free" }];
+      return [String(r.id), { name: String(r.name ?? "Workspace") }];
     })
   );
 
@@ -673,16 +685,19 @@ export async function getUsageOverview(mode: DataMode): Promise<WorkspaceUsageRo
     metricsByWs.set(ws, metrics);
   }
 
-  return Array.from(latestPeriod.entries()).map(([wsId, period]) => {
-    const ws = wsById.get(wsId);
-    return buildUsageRow({
-      workspace_id: wsId,
-      workspace_name: ws?.name ?? "Unknown workspace",
-      plan: ws?.plan ?? "free",
-      period_start: period,
-      metrics: metricsByWs.get(wsId) ?? {},
-    });
-  });
+  return Promise.all(
+    Array.from(latestPeriod.entries()).map(async ([wsId, period]) => {
+      const ws = wsById.get(wsId);
+      const entitlement = await resolveWorkspaceEntitlement(admin, wsId);
+      return buildUsageRow({
+        workspace_id: wsId,
+        workspace_name: ws?.name ?? "Unknown workspace",
+        plan: entitlement.plan,
+        period_start: period,
+        metrics: metricsByWs.get(wsId) ?? {},
+      });
+    })
+  );
 }
 
 // ── Billing (transactions / subscriptions / revenue) ────────────────────────
@@ -707,7 +722,83 @@ export interface BillingSubscriptionRow {
   status: string;
   /** True only when a Stripe subscription id is attached (webhook-maintained). */
   stripe_linked: boolean;
+  /** Stripe subscription id, when attached (needed to verify paid trialing). */
+  stripe_subscription_id: string | null;
+  /** Stored Stripe Price ID (webhook-maintained) — the interval/amount source. */
+  stripe_price_id: string | null;
+  /**
+   * Billing interval resolved from the stored Stripe Price ID
+   * (BILL-05). "unknown" when no price id is stored or it matches no
+   * configured price — the amount then falls back to the monthly price.
+   */
+  billing_interval: BillingInterval | "unknown";
+  /** Monthly-equivalent revenue for this row (annual = annual total / 12). */
+  monthly_equivalent_usd: number;
+  /** Display amount, e.g. "$49/mo" or "$1,341/yr ($111.75/mo)". */
+  amount_label: string;
   current_period_end: string | null;
+}
+
+/**
+ * Resolve a subscription row's billing interval + amount from its
+ * stored Stripe Price ID (BILL-05). The price id is matched against
+ * the configured Stripe Price IDs; when it matches nothing (or is
+ * absent) the interval is "unknown" and the amount falls back to the
+ * plan's monthly price — never an invented annual figure.
+ */
+export function resolveSubscriptionBilling(
+  plan: PlanType,
+  stripePriceId: string | null
+): {
+  billing_interval: BillingInterval | "unknown";
+  monthly_equivalent_usd: number;
+  amount_label: string;
+} {
+  const knownPriceIds = Object.fromEntries(
+    (["free", "starter", "growth", "agency"] as PlanType[]).map((p) => [
+      p,
+      {
+        monthly: getStripePriceId(p, "monthly"),
+        annual: getStripePriceId(p, "annual"),
+      },
+    ])
+  ) as Parameters<typeof resolveBillingInterval>[1];
+  const resolved = resolveBillingInterval(stripePriceId, knownPriceIds);
+  const interval: BillingInterval | "unknown" = resolved ? resolved.interval : "unknown";
+  const summary = priceSummaryForPlan(plan, interval);
+  return {
+    billing_interval: interval,
+    monthly_equivalent_usd: summary.monthlyEquivalentUsd,
+    amount_label: summary.label,
+  };
+}
+
+/**
+ * Whether a Stripe `trialing` subscription is actually paid (BILL-04):
+ * a trial counts toward MRR only when a payment method is attached to
+ * the subscription in Stripe. Fail-closed: any lookup failure, or no
+ * Stripe client configured, means "not paid" ($0). The subscription id
+ * is required — a trialing row with no Stripe subscription id is never
+ * paid-entitling.
+ */
+export async function isPaidTrialingSubscription(
+  stripeSubscriptionId: string | null
+): Promise<boolean> {
+  if (!stripeSubscriptionId) return false;
+  const stripe = getStripeClient();
+  if (!stripe) return false;
+  try {
+    const sub = await stripe.subscriptions.retrieve(stripeSubscriptionId);
+    return Boolean(
+      (sub as unknown as { default_payment_method?: unknown }).default_payment_method
+    );
+  } catch (err) {
+    console.error(
+      `[Admin] Could not verify payment method for trialing subscription ${stripeSubscriptionId}; treating as unpaid for MRR:`,
+      err
+    );
+    return false;
+  }
 }
 
 export interface BillingOverview {
@@ -734,15 +825,23 @@ export async function getBillingOverview(mode: DataMode): Promise<BillingOvervie
       stripeState,
       transactions: [],
       webhookFailures: [],
-      subscriptions: MOCK_ADMIN_SUBSCRIPTIONS.map((s) => ({
-        id: s.id,
-        workspace_name: s.workspaceName,
-        owner_email: s.userEmail,
-        plan: s.plan,
-        status: s.status,
-        stripe_linked: false,
-        current_period_end: null,
-      })),
+      subscriptions: MOCK_ADMIN_SUBSCRIPTIONS.map((s) => {
+        const billing = resolveSubscriptionBilling(s.plan, null);
+        return {
+          id: s.id,
+          workspace_name: s.workspaceName,
+          owner_email: s.userEmail,
+          plan: s.plan,
+          status: s.status,
+          stripe_linked: false,
+          stripe_subscription_id: null,
+          stripe_price_id: null,
+          billing_interval: billing.billing_interval,
+          monthly_equivalent_usd: billing.monthly_equivalent_usd,
+          amount_label: billing.amount_label,
+          current_period_end: null,
+        };
+      }),
       revenue: {
         mrr_usd: 0,
         verified_subscriptions: 0,
@@ -791,7 +890,7 @@ export async function getBillingOverview(mode: DataMode): Promise<BillingOvervie
 
   const { data: subRows } = await admin
     .from("subscriptions")
-    .select("id, workspace_id, plan, status, stripe_subscription_id, current_period_end, workspaces(name, owner_id)")
+    .select("id, workspace_id, plan, status, stripe_subscription_id, stripe_price_id, current_period_end, workspaces(name, owner_id)")
     .order("created_at", { ascending: false })
     .limit(200);
 
@@ -820,24 +919,48 @@ export async function getBillingOverview(mode: DataMode): Promise<BillingOvervie
   const subscriptions: BillingSubscriptionRow[] = (subRows ?? []).map((row) => {
     const r = row as Record<string, unknown>;
     const ws = r.workspaces as { name?: string; owner_id?: string } | null;
+    const plan = (r.plan as PlanType) ?? "free";
+    const billing = resolveSubscriptionBilling(
+      plan,
+      (r.stripe_price_id as string | null) ?? null
+    );
     return {
       id: String(r.id),
       workspace_name: ws?.name ?? "Unknown workspace",
       owner_email: ws?.owner_id ? (emailByOwner.get(ws.owner_id) ?? null) : null,
-      plan: (r.plan as PlanType) ?? "free",
+      plan,
       status: String(r.status ?? "trialing"),
       stripe_linked: Boolean(r.stripe_subscription_id),
+      stripe_subscription_id: (r.stripe_subscription_id as string | null) ?? null,
+      stripe_price_id: (r.stripe_price_id as string | null) ?? null,
+      billing_interval: billing.billing_interval,
+      monthly_equivalent_usd: billing.monthly_equivalent_usd,
+      amount_label: billing.amount_label,
       current_period_end: (r.current_period_end as string | null) ?? null,
     };
   });
 
-  const verified = subscriptions.filter(
-    (s) => s.stripe_linked && (s.status === "active" || s.status === "trialing")
+  // BILL-04: MRR counts only `active` rows, plus `trialing` rows that
+  // are actually paid (a payment method attached in Stripe — verified
+  // live, fail-closed to $0 when Stripe is unconfigured or the lookup
+  // fails). Annual subscriptions contribute their monthly-equivalent
+  // (annual total / 12), never the monthly price.
+  const paidTrialingIds = new Set<string>();
+  for (const s of subscriptions) {
+    if (s.status === "trialing" && s.stripe_linked) {
+      if (await isPaidTrialingSubscription(s.stripe_subscription_id)) {
+        paidTrialingIds.add(s.id);
+      }
+    }
+  }
+  const verified = subscriptions.filter((s) =>
+    subscriptionCountsTowardMrr(
+      s.status,
+      s.stripe_linked,
+      paidTrialingIds.has(s.id)
+    )
   );
-  const mrr = verified.reduce(
-    (sum, s) => sum + (PLAN_CATALOG[s.plan]?.monthlyPriceUsd ?? 0),
-    0
-  );
+  const mrr = verified.reduce((sum, s) => sum + s.monthly_equivalent_usd, 0);
 
   return {
     mode,
@@ -848,7 +971,7 @@ export async function getBillingOverview(mode: DataMode): Promise<BillingOvervie
     revenue: {
       mrr_usd: mrr,
       verified_subscriptions: verified.length,
-      note: "Derived from subscription records maintained by signature-verified Stripe webhooks. Subscriptions without a Stripe subscription id are never counted.",
+      note: "Derived from subscription records maintained by signature-verified Stripe webhooks. MRR counts active subscriptions (and trialing ones only when a payment method is attached in Stripe); annual plans contribute their monthly equivalent. Subscriptions without a Stripe subscription id are never counted.",
     },
   };
 }

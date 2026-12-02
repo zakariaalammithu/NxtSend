@@ -175,22 +175,6 @@ const INTEGRATIONS: Record<string, IntegrationItem> = {
     badge: "Not implemented",
     logo: `${LOGOS}/emailbison.jpg`,
   },
-  weezly: {
-    slug: "weezly",
-    name: "Weezly",
-    description:
-      "Personalized video steps with Weezly are not built yet. Campaign steps today are text — with voice notes recorded in the app and delivered as email attachments",
-    badge: "Not implemented",
-    logo: `${LOGOS}/weezly.svg`,
-  },
-  trigify: {
-    slug: "trigify",
-    name: "Trigify",
-    description:
-      "Trigify's buying signals are not connected to NxtSend yet — no signal feed reaches campaigns or leads today",
-    badge: "Not implemented",
-    logo: `${LOGOS}/trigify.svg`,
-  },
   rb2b: {
     slug: "rb2b",
     name: "RB2b",
@@ -213,7 +197,7 @@ const CATEGORIES: { title: string; slugs: string[] }[] = [
     title: "Multi-channel",
     slugs: ["masterinbox", "smartlead", "emailbison"],
   },
-  { title: "Intent-based", slugs: ["weezly", "trigify", "rb2b"] },
+  { title: "Intent-based", slugs: ["rb2b"] },
 ];
 
 function categoryId(title: string) {

@@ -28,7 +28,7 @@ import { AgencyPricing } from "@/components/marketing/AgencyPricing";
 export const metadata: Metadata = {
   title: { absolute: "NxtSend Agency – Agency outreach that grows with your clients" },
   description:
-    "Run LinkedIn outreach for every client from separate workspaces, present it under your own brand, and handle replies together in one unified inbox.",
+    "Run LinkedIn outreach for every client from separate workspaces, share client reporting under your own brand, and handle replies together in one email inbox.",
 };
 
 /* ── Support cards ─────────────────────────────────────────────────────── */
@@ -67,7 +67,7 @@ const processSteps = [
   {
     step: "Step 2",
     title: "Connect or rent sender profiles",
-    text: "Attach a client's own LinkedIn profile, or add a rented avatar profile when a campaign needs extra sending capacity.",
+    text: "Attach a client's own LinkedIn profile for each campaign.",
   },
   {
     step: "Step 3",
@@ -77,17 +77,17 @@ const processSteps = [
   {
     step: "Step 4",
     title: "Launch with safeguards in place",
-    text: "Campaigns run from the cloud with warm-up, activity limits and residential IP routing applied to every connected profile.",
+    text: "Campaigns run from the cloud with warm-up and activity limits applied to every connected profile.",
   },
   {
     step: "Step 5",
     title: "Handle replies in one inbox",
-    text: "Every conversation from every client account lands in a shared unified inbox, where your team can assign, reply and follow up.",
+    text: "Every conversation from every client account lands in a shared email inbox, where your team can assign, reply and follow up.",
   },
   {
     step: "Step 6",
-    title: "Review, report, add seats",
-    text: "Check results workspace by workspace, share progress with clients under your brand, and add seats as new accounts join.",
+    title: "Review, report, add workspaces",
+    text: "Check results workspace by workspace, share progress with clients under your brand, and add a workspace as each new client joins.",
   },
 ];
 
@@ -107,14 +107,13 @@ const panelNav = [
   { label: "API keys", icon: KeyRound },
   { label: "Webhooks", icon: Webhook },
   { label: "Agency Plan", icon: Briefcase, active: true },
-  { label: "White label", icon: Palette },
 ];
 
 const panelRows = [
   { name: "Nexora", meta: "2 accounts", bg: "bg-gradient-to-br from-slate-200 to-slate-400", hide: "" },
   { name: "Utopia", meta: "8 accounts", bg: "bg-gradient-to-br from-indigo-500 to-purple-700", hide: "" },
-  { name: "Miracle", meta: "4 accounts · 5 avatars", bg: "bg-gradient-to-br from-neutral-700 to-black", hide: "hidden min-[500px]:flex" },
-  { name: "Northbeam", meta: "6 accounts · 3 avatars", bg: "bg-gradient-to-br from-orange-400 to-rose-500", hide: "hidden lg:flex" },
+  { name: "Miracle", meta: "4 accounts", bg: "bg-gradient-to-br from-neutral-700 to-black", hide: "hidden min-[500px]:flex" },
+  { name: "Northbeam", meta: "6 accounts", bg: "bg-gradient-to-br from-orange-400 to-rose-500", hide: "hidden lg:flex" },
 ];
 
 function AgencyPlanPanel() {
@@ -190,14 +189,14 @@ function AgencyPlanPanel() {
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2">
               <div className="rounded-lg border border-black-900/[0.08] p-2.5">
-                <p className="text-[9px] text-black-400 sm:text-10">Total seats</p>
-                <p className="mt-0.5 text-16 font-bold text-black-900">70</p>
+                <p className="text-[9px] text-black-400 sm:text-10">Client workspaces</p>
+                <p className="mt-0.5 text-16 font-bold text-black-900">7</p>
               </div>
               <div className="rounded-lg border border-black-900/[0.08] p-2.5">
                 <p className="text-[9px] text-black-400 sm:text-10">
-                  Assigned seats
+                  Active campaigns
                 </p>
-                <p className="mt-0.5 text-16 font-bold text-purple-600">49</p>
+                <p className="mt-0.5 text-16 font-bold text-purple-600">12</p>
               </div>
             </div>
             {/* Workspace table — hidden on the smallest frames so the
@@ -287,10 +286,7 @@ function PrivacyTable() {
 
 /* ── Grow-card visuals (native compositions) ─────────────────────────────
    Seats: owner-supplied headshots (public/images/people) orbit a
-   central briefcase tile over dashed connectors. Avatars: the
-   segment chips + a rounded-tile grid of the app's illustrative
-   persona photos (public/images/agents), echoing the homepage's
-   segment panel. ─────────────────────────────────────────────────────── */
+   central briefcase tile over dashed connectors. ────────────────── */
 const seatPeople = [
   { photo: "/images/people/austin-smith.jpg", left: "11%", top: "13%" },
   { photo: "/images/people/emily-davidson.jpg", left: "29%", top: "10%" },
@@ -361,70 +357,6 @@ function GrowSeatsVisual() {
   );
 }
 
-const growAvatarTiles: (string | null)[] = [
-  null,
-  "/images/agents/emery-e.webp",
-  null,
-  "/images/agents/olivia-w.webp",
-  "/images/agents/james-miller.webp",
-  null,
-  "/images/agents/emily-johnson.webp",
-  null,
-  null,
-  "/images/agents/daniel-c.webp",
-  null,
-  "/images/agents/chris-h.webp",
-];
-
-const growSegmentChips = [
-  { label: "California", swatch: "bg-red-500" },
-  { label: "Bay Area", swatch: "bg-purple-600" },
-  { label: "HoReCa", swatch: "bg-sky-500" },
-  { label: "Procurement", swatch: "bg-pink-500" },
-  { label: "Business Development", swatch: "bg-blue-600" },
-];
-
-function GrowAvatarsVisual() {
-  return (
-    <div aria-hidden="true" className="relative w-full bg-[#f6f6fa] p-4 sm:p-5">
-      <div className="flex flex-wrap gap-2">
-        {growSegmentChips.map((chip) => (
-          <span
-            key={chip.label}
-            className="inline-flex items-center gap-1.5 rounded-full bg-black-900 px-3 py-1.5 text-12 font-semibold text-white"
-          >
-            <span className={`h-2.5 w-2.5 rounded-[4px] ${chip.swatch}`} />
-            {chip.label}
-          </span>
-        ))}
-      </div>
-      <div className="mt-4 grid grid-cols-4 gap-2.5 sm:gap-3">
-        {growAvatarTiles.map((photo, i) =>
-          photo ? (
-            <div
-              key={i}
-              className="relative aspect-square overflow-hidden rounded-[1.4rem] shadow-md ring-1 ring-black-900/5"
-            >
-              <Image
-                src={photo}
-                alt=""
-                fill
-                sizes="150px"
-                className="object-cover object-top"
-              />
-            </div>
-          ) : (
-            <div
-              key={i}
-              className="aspect-square rounded-[1.4rem] bg-white shadow-[inset_0_0_0_1px_rgba(15,15,30,0.04)]"
-            />
-          ),
-        )}
-      </div>
-    </div>
-  );
-}
-
 export default function AgencyPage() {
   return (
     <div className="relative min-h-screen bg-black-900">
@@ -471,7 +403,7 @@ export default function AgencyPage() {
               </h1>
 
               <p className="mx-auto mt-6 max-w-xl text-17 sm:text-20 leading-relaxed text-white/60 lg:mx-0">
-                White-label LinkedIn campaign management for teams handling
+                LinkedIn campaign management for teams handling
                 many client accounts.
               </p>
 
@@ -520,8 +452,8 @@ export default function AgencyPage() {
             </h2>
             <p className="mt-5 text-16 sm:text-18 leading-relaxed text-black-300">
               Give every client a separate workspace, bring their profiles
-              together in a unified inbox, and manage the whole roster with
-              20 included seats.
+              together in an email inbox, and manage the whole roster from
+              one place.
             </p>
           </div>
 
@@ -535,10 +467,10 @@ export default function AgencyPage() {
                 white text over it (P6 clip fix). */}
             <div>
               <h3 className="mb-4 text-24 font-bold text-white sm:text-30 xl:hidden">
-                Fully white-label. Entirely your brand.
+                Client reporting under your brand.
               </h3>
               <div className="relative aspect-[2384/1328] overflow-hidden rounded-7xl bg-[linear-gradient(140deg,#1e1b4b_0%,#312e81_52%,#4c1d95_100%)]">
-                {/* White-label preview mock — native composition */}
+                {/* Brand preview mock — native composition */}
                 <div
                   aria-hidden="true"
                   className="absolute top-1/2 left-6 w-[64%] max-w-md -translate-y-1/2 sm:left-10 sm:w-[52%]"
@@ -590,9 +522,9 @@ export default function AgencyPage() {
                 </div>
                 <div className="absolute inset-0 hidden items-end justify-end p-14 xl:flex">
                   <h3 className="text-right text-30 font-bold text-white">
-                    Fully white-label.
+                    Client reporting
                     <br />
-                    Entirely your brand.
+                    under your brand.
                   </h3>
                 </div>
               </div>
@@ -838,9 +770,8 @@ export default function AgencyPage() {
               Growing your client roster?
             </h2>
             <p className="mt-5 text-16 sm:text-18 leading-relaxed text-black-300">
-              NxtSend expands alongside your agency. Add seats when new
-              clients sign, or bring in Avatars — rented LinkedIn profiles
-              that add sending capacity.
+              NxtSend expands alongside your agency. Add a workspace when a new
+              client signs, and keep every client separate from day one.
             </p>
             <div className="mt-8">
               <Link
@@ -853,42 +784,19 @@ export default function AgencyPage() {
             </div>
           </div>
 
-          <div className="mx-auto mt-14 grid max-w-5xl grid-cols-1 gap-6 md:grid-cols-2">
-            {/* Agency seats */}
-            <div className="glass-card-hover overflow-hidden p-0">
+          <div className="mx-auto mt-14 grid max-w-5xl grid-cols-1 gap-6">
+            {/* Client workspaces */}
+            <div className="glass-card-hover mx-auto w-full max-w-2xl overflow-hidden p-0">
               <GrowSeatsVisual />
               <div className="p-8">
-                <h3 className="text-22 font-bold text-white">Agency seats</h3>
+                <h3 className="text-22 font-bold text-white">Client workspaces</h3>
                 <p className="mt-3 text-14 leading-relaxed text-black-400">
-                  Add seats to your plan whenever a new client comes on
-                  board — each one costs $20.
+                  Add a workspace for each new client — their profiles,
+                  campaigns and conversations stay separate, while your
+                  team keeps oversight of the whole roster.
                 </p>
-                <span className="mt-6 inline-flex items-center rounded-full bg-black-700/80 border border-black-600 px-3.5 py-1.5 text-13 font-semibold text-purple-300">
-                  +$20 per new seat
-                </span>
               </div>
             </div>
-
-            {/* Outreach Avatars */}
-            <Link
-              href="/avatars"
-              className="glass-card-hover group block overflow-hidden p-0"
-            >
-              <GrowAvatarsVisual />
-              <div className="p-8">
-                <h3 className="flex items-center gap-2 text-22 font-bold text-white">
-                  Outreach Avatars
-                  <ArrowRight className="h-5 w-5 text-purple-400 transition-transform group-hover:translate-x-1" />
-                </h3>
-                <p className="mt-3 text-14 leading-relaxed text-black-400">
-                  Rented LinkedIn profiles, already warmed up, for campaigns
-                  that need more senders.
-                </p>
-                <span className="mt-6 inline-flex items-center rounded-full bg-black-700/80 border border-black-600 px-3.5 py-1.5 text-13 font-semibold text-purple-300">
-                  Profile plus a seat
-                </span>
-              </div>
-            </Link>
           </div>
         </div>
       </section>

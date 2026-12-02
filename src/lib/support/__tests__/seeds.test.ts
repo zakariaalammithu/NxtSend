@@ -29,18 +29,40 @@ describe("support seed content — traceability & honesty", () => {
     expect(new Set(slugs).size).toBe(slugs.length);
   });
 
-  it("billing facts match marketing-prices exactly", () => {
+  it("billing facts match the flat catalog exactly (BILL-02)", () => {
     const pricing = SEED_KNOWLEDGE.find((e) => e.slug === "how-much-does-nxtsend-cost");
-    expect(pricing?.answer).toContain("$49 per seat per month");
-    expect(pricing?.answer).toContain("$499 per month including 20 seats");
-    expect(pricing?.answer).toContain("$20 per additional seat");
-    expect(pricing?.answer).toContain("$387 per month with 3 profiles included");
+    expect(pricing?.answer).toContain("Free $0");
+    expect(pricing?.answer).toContain("Starter $49");
+    expect(pricing?.answer).toContain("Growth $149");
+    expect(pricing?.answer).toContain("Agency $299");
     expect(pricing?.answer).toContain("$36.75");
     expect(pricing?.answer).toContain("$441");
-    expect(pricing?.answer).toContain("$374.25");
-    expect(pricing?.answer).toContain("$4,491");
-    expect(pricing?.answer).toContain("$290.25");
-    expect(pricing?.answer).toContain("$3,483");
+    expect(pricing?.answer).toContain("$111.75");
+    expect(pricing?.answer).toContain("$1,341");
+    expect(pricing?.answer).toContain("$224.25");
+    expect(pricing?.answer).toContain("$2,691");
+    // No per-seat model, no avatar price, no trial.
+    expect(pricing?.answer).not.toMatch(/per seat|seat per month/i);
+    expect(pricing?.answer).not.toContain("$387");
+    expect(pricing?.answer).not.toContain("$499");
+  });
+
+  it("the free-trial entry denies a trial; the avatar entries deny rentals (BILL-01/UI-03)", () => {
+    const trial = SEED_KNOWLEDGE.find((e) => e.slug === "free-trial");
+    expect(trial?.answer).toContain("there is no free trial");
+    expect(trial?.answer).not.toMatch(/14-day|14 day/i);
+    const avatars = SEED_KNOWLEDGE.find((e) => e.slug === "what-are-avatars");
+    expect(avatars?.answer).toContain("not something we offer today");
+    expect(avatars?.answer).not.toContain("$387");
+    const renting = SEED_KNOWLEDGE.find((e) => e.slug === "rented-profile-trial");
+    expect(renting?.answer).toContain("not something we offer");
+  });
+
+  it("no support seed claims split-testing (A/B) exists (UI-06)", () => {
+    const allAnswers = SEED_KNOWLEDGE.map((e) => `${e.title} ${e.answer}`).join("\n");
+    expect(allAnswers).not.toContain("A/B");
+    expect(allAnswers).not.toMatch(/14-day|14 day/i);
+    expect(allAnswers).not.toContain("$387");
   });
 
   it("enforces the audit exclusions: no invented product claims", () => {

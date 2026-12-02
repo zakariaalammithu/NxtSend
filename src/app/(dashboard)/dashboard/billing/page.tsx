@@ -23,6 +23,7 @@ import {
 } from "@/lib/billing/checkout-return";
 import type { BillingInvoiceSummary } from "@/lib/billing/invoices";
 import type { PlanType } from "@/types";
+import { useToast } from "@/components/ui/Toast";
 
 const METRIC_LABELS: Record<string, string> = {
   leads: "Leads",
@@ -37,6 +38,9 @@ interface BillingNotice {
 }
 
 export default function BillingPage() {
+  // UI-26: checkout + portal failures and the post-checkout return
+  // surface as toasts as well as the inline notice.
+  const { toast } = useToast();
   const usageRepo = React.useMemo(() => getUsageRepository(), []);
   const isDemo = usageRepo.mode === "demo";
 
@@ -58,6 +62,7 @@ export default function BillingPage() {
     const returned = checkoutReturnNotice(param);
     if (!returned) return;
     setNotice({ tone: returned.tone, text: returned.text });
+    toast(returned.text, returned.tone === "success" ? "success" : "info");
     window.history.replaceState(
       null,
       "",
@@ -66,7 +71,7 @@ export default function BillingPage() {
         window.location.search
       )
     );
-  }, []);
+  }, [toast]);
 
   // Invoice history (P9 B7): live mode only — the route refuses
   // (503) whenever Stripe is not configured, and the Billing
@@ -140,17 +145,16 @@ export default function BillingPage() {
         window.location.href = data.url;
         return;
       }
-      setNotice({
-        tone: "error",
-        text:
-          data.error ??
-          `Checkout could not be started (HTTP ${res.status}). Nothing was charged.`,
-      });
+      const message =
+        data.error ??
+        `Checkout could not be started (HTTP ${res.status}). Nothing was charged.`;
+      setNotice({ tone: "error", text: message });
+      toast(message, "error");
     } catch {
-      setNotice({
-        tone: "error",
-        text: "Checkout could not be reached. Nothing was charged — please try again.",
-      });
+      const message =
+        "Checkout could not be reached. Nothing was charged — please try again.";
+      setNotice({ tone: "error", text: message });
+      toast(message, "error");
     } finally {
       setBusyPlan(null);
     }
@@ -169,17 +173,15 @@ export default function BillingPage() {
         window.location.href = data.url;
         return;
       }
-      setNotice({
-        tone: "error",
-        text:
-          data.error ??
-          `The billing portal could not be opened (HTTP ${res.status}).`,
-      });
+      const message =
+        data.error ??
+        `The billing portal could not be opened (HTTP ${res.status}).`;
+      setNotice({ tone: "error", text: message });
+      toast(message, "error");
     } catch {
-      setNotice({
-        tone: "error",
-        text: "The billing portal could not be reached. Please try again.",
-      });
+      const message = "The billing portal could not be reached. Please try again.";
+      setNotice({ tone: "error", text: message });
+      toast(message, "error");
     } finally {
       setPortalBusy(false);
     }

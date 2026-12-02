@@ -25,6 +25,7 @@ interface FakeState {
   profileStatus: string | null;
   signOutCalls: number;
   workspaceInserts: Array<Record<string, unknown>>;
+  loginEvents: Array<Record<string, unknown>>;
 }
 
 const fake = vi.hoisted(() => ({
@@ -63,6 +64,7 @@ function buildFakeClient(state: FakeState) {
       }),
       insert: async (row: Record<string, unknown>) => {
         if (table === "workspaces") state.workspaceInserts.push(row);
+        if (table === "login_events") state.loginEvents.push(row);
         return { error: null };
       },
     }),
@@ -72,6 +74,10 @@ function buildFakeClient(state: FakeState) {
 vi.mock("@/lib/supabase/server", () => ({
   createServerClient: async () =>
     fake.clientIsNull || !fake.state ? null : buildFakeClient(fake.state),
+  // AUTH-02: the callback records the OAuth sign-in via the
+  // service-role client; the fake admin client shares the fixture
+  // store so the test can assert the login_events row.
+  createAdminClient: () => (fake.state ? buildFakeClient(fake.state) : null),
 }));
 
 import { GET } from "../route";
@@ -94,6 +100,7 @@ beforeEach(() => {
     profileStatus: "active",
     signOutCalls: 0,
     workspaceInserts: [],
+    loginEvents: [],
   };
 });
 
@@ -141,6 +148,12 @@ describe("GET /auth/callback", () => {
     expect(locationOf(res)).toBe(`${ORIGIN}/dashboard/billing`);
     expect(fake.state!.workspaceInserts).toHaveLength(1);
     expect(fake.state!.workspaceInserts[0].owner_id).toBe("user-1");
+    // AUTH-02: the OAuth sign-in is recorded as a login event.
+    expect(fake.state!.loginEvents).toHaveLength(1);
+    expect(fake.state!.loginEvents[0]).toMatchObject({
+      user_id: "user-1",
+      event: "login",
+    });
   });
 
   it("happy path without a target lands on /dashboard", async () => {

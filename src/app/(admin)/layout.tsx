@@ -10,7 +10,7 @@ import {
   DollarSign, SlidersHorizontal, Mail, Table, Sparkles, Bot, Blocks,
   Wand2, ListOrdered, Radio, MonitorSmartphone, Settings2, HeartPulse,
   FlaskConical, Stethoscope, KeyRound, Siren, MailCheck, PlugZap,
-  MessagesSquare, BookOpen, Reply,
+  MessagesSquare, BookOpen, Reply, Building2,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -30,7 +30,7 @@ const NAV_ICONS: Record<string, LucideIcon> = {
   Table, Sparkles, Bot, Blocks, Wand2, ListOrdered, Radio,
   MonitorSmartphone, Settings2, HeartPulse, FlaskConical, Stethoscope,
   KeyRound, Siren, MailCheck, PlugZap,
-  MessagesSquare, BookOpen, Reply,
+  MessagesSquare, BookOpen, Reply, Building2,
 };
 
 export default function AdminLayout({
@@ -41,6 +41,32 @@ export default function AdminLayout({
   const pathname = usePathname();
   const router = useRouter();
   const [isCollapsed, setIsCollapsed] = React.useState(false);
+
+  // ADM-05: "Super Admin Mode" only for super_admin; a plain admin
+  // sees "Admin Console". The role comes from the caller's own
+  // profiles row (RLS: own row is readable). Until it loads, the
+  // plain label is shown — never the super-admin badge by default.
+  const [isSuperAdmin, setIsSuperAdmin] = React.useState(false);
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const supabase = createClient();
+      if (!supabase) return;
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user || cancelled) return;
+      const { data } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("id", user.id)
+        .single();
+      if (!cancelled && data?.role === "super_admin") setIsSuperAdmin(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleLogout = async () => {
     // Real logout: terminate the Supabase session (clears the auth cookies)
@@ -93,6 +119,7 @@ export default function AdminLayout({
               type="button"
               onClick={() => setIsCollapsed(true)}
               className="h-7 w-7 flex items-center justify-center rounded-lg text-black-400 hover:text-white hover:bg-black-800 transition-colors"
+              aria-label="Collapse sidebar"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
@@ -105,19 +132,27 @@ export default function AdminLayout({
               type="button"
               onClick={() => setIsCollapsed(false)}
               className="h-7 w-7 flex items-center justify-center rounded-lg text-black-400 hover:text-white hover:bg-black-800"
+              aria-label="Expand sidebar"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
         )}
 
-        {/* Admin Badge */}
+        {/* Admin Badge — super_admin only (ADM-05) */}
         {!isCollapsed && (
           <div className="p-3">
-            <div className="rounded-xl border border-rose-500/30 bg-rose-950/20 px-3 py-2 text-11 text-rose-300 flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
-              <span className="font-semibold">Super Admin Mode</span>
-            </div>
+            {isSuperAdmin ? (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-950/20 px-3 py-2 text-11 text-rose-300 flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
+                <span className="font-semibold">Super Admin Mode</span>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-black-600 bg-black-800/60 px-3 py-2 text-11 text-black-300 flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-purple-500" />
+                <span className="font-semibold">Admin Console</span>
+              </div>
+            )}
           </div>
         )}
 
@@ -192,6 +227,7 @@ export default function AdminLayout({
               isCollapsed && "justify-center px-0"
             )}
             title="Log Out"
+            aria-label="Log out"
           >
             <LogOut className="h-3.5 w-3.5 shrink-0" />
             {!isCollapsed && <span>Log Out</span>}

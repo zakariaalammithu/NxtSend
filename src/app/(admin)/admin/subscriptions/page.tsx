@@ -12,7 +12,6 @@ import {
   useAdminFetch,
 } from "@/components/admin/AdminBits";
 import type { BillingOverview } from "@/lib/admin/platform-server";
-import { PLAN_CATALOG } from "@/lib/billing/plans";
 
 /**
  * Admin → Billing → Subscriptions. REWIRED in Stage D: previously this
@@ -20,7 +19,8 @@ import { PLAN_CATALOG } from "@/lib/billing/plans";
  * GET /api/admin/billing — the real subscriptions table (live mode)
  * or the labelled demo dataset (Demo Mode) — and shows the actual
  * Stripe state instead of a hardcoded "sandbox" banner. Amounts come
- * from the single plan catalog, never from invented rows.
+ * from the stored Stripe Price ID (interval + amount resolved
+ * server-side, BILL-05), never from an assumed monthly figure.
  */
 export default function AdminSubscriptionsPage() {
   const { data, error, loading, reload } = useAdminFetch<BillingOverview>(
@@ -111,7 +111,12 @@ export default function AdminSubscriptionsPage() {
                       </td>
                       <td className="py-2.5 pr-4 text-black-300 capitalize">{sub.plan}</td>
                       <td className="py-2.5 pr-4 text-black-200">
-                        ${PLAN_CATALOG[sub.plan]?.monthlyPriceUsd ?? 0}/mo
+                        {sub.amount_label}
+                        {sub.billing_interval !== "unknown" && (
+                          <span className="block text-12 text-black-500 capitalize">
+                            {sub.billing_interval}
+                          </span>
+                        )}
                       </td>
                       <td className="py-2.5 pr-4">
                         <Badge

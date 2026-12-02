@@ -7,12 +7,18 @@ import { Badge } from "@/components/ui";
 import { StatsCard } from "@/components/dashboard/StatsCard";
 import { formatDate } from "@/lib/utils";
 import { getAdminRepository, type AdminOverview } from "@/lib/data";
+import type { BillingOverview } from "@/lib/admin/platform-server";
 
 export default function AdminOverviewPage() {
   const adminRepo = React.useMemo(() => getAdminRepository(), []);
   const isDemo = adminRepo.mode === "demo";
   const [overview, setOverview] = React.useState<AdminOverview | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
+  // Total Revenue comes from the same source as Billing → Revenue
+  // (GET /api/admin/billing, MRR over Stripe-linked subscriptions —
+  // BILL-04), never a hardcoded "$0" (UI-12).
+  const [billing, setBilling] = React.useState<BillingOverview | null>(null);
+  const [billingError, setBillingError] = React.useState<string | null>(null);
 
   // Aggregates come from the admin repository: computed from the demo
   // dataset in demo mode, or from GET /api/admin/overview (server-side
@@ -27,6 +33,18 @@ export default function AdminOverviewPage() {
         if (!cancelled) {
           setLoadError(
             err instanceof Error ? err.message : "Failed to load overview."
+          );
+        }
+      }
+      try {
+        const res = await fetch("/api/admin/billing");
+        if (!res.ok) throw new Error(`Billing overview failed (${res.status})`);
+        const data = (await res.json()) as BillingOverview;
+        if (!cancelled) setBilling(data);
+      } catch (err) {
+        if (!cancelled) {
+          setBillingError(
+            err instanceof Error ? err.message : "Failed to load billing overview."
           );
         }
       }
@@ -99,10 +117,24 @@ export default function AdminOverviewPage() {
         />
         <StatsCard
           label="Total Revenue"
-          value="$0"
-          sublabel="Billing not connected (Stripe)"
+          value={
+            billing
+              ? `$${billing.revenue.mrr_usd.toLocaleString("en-US")}`
+              : billingError
+                ? "—"
+                : "…"
+          }
+          sublabel={
+            billing
+              ? billing.mode === "demo"
+                ? "Demo Mode — no verified payments (MRR $0)"
+                : `${billing.revenue.verified_subscriptions} verified subscription${billing.revenue.verified_subscriptions === 1 ? "" : "s"} · MRR`
+              : billingError
+                ? "Billing overview unavailable"
+                : "Loading billing overview…"
+          }
           icon={DollarSign}
-          isDemo={true}
+          isDemo={isDemo}
         />
         <StatsCard
           label="Active Subscriptions"

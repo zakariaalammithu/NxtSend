@@ -26,7 +26,8 @@ export async function loadAdminUserRecords(
 
   const { data: workspaces } = await admin
     .from("workspaces")
-    .select("owner_id, plan");
+    .select("owner_id, plan")
+    .order("created_at", { ascending: true });
 
   const counts = new Map<string, number>();
   const plans = new Map<string, PlanType>();

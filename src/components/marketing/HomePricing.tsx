@@ -3,18 +3,18 @@
 import { useState } from "react";
 import { SectionGlow } from "@/components/marketing/SectionGlow";
 import Link from "next/link";
-import { Check, Linkedin, Zap, Briefcase, Gem } from "lucide-react";
-import { AuroraBg } from "./AuroraBg";
+import { Check, Zap, Briefcase, Gem, Sprout } from "lucide-react";
+import { AuroraBg, type AuroraVariant } from "./AuroraBg";
 import {
-  AGENCY_EXTRA_SEAT_PRICES,
-  AGENCY_PRICES,
-  AVATAR_PRICES,
-  SEAT_PRICES,
+  PLAN_PRICES,
   formatAnnualTotal,
   formatPrice,
   priceFor,
   type BillingCycle,
+  type PlanPrices,
 } from "@/lib/marketing-prices";
+import { planLimits } from "@/lib/utils";
+import type { PlanType } from "@/types";
 import { BillingToggle } from "./BillingToggle";
 
 /**
@@ -22,12 +22,66 @@ import { BillingToggle } from "./BillingToggle";
  * from the homepage server component so the Monthly / Yearly toggle
  * can hold real state.
  *
- * Prices come from the shared model in src/lib/marketing-prices.ts:
- * monthly figures render exactly the long-standing strings; yearly
- * mode shows the exact monthly-equivalent at the advertised -25%
- * plus a "billed annually" caption with the annual total. The wide
- * avatar card's mini toggle is a real control sharing this state.
+ * Flat-catalog cards (BILL-02): Free $0, Starter $49/mo, Growth
+ * $149/mo, Agency $299/mo. No per-seat prices, no avatar product, no
+ * extra-seat price, no trial claim. Prices come from the shared
+ * model in src/lib/marketing-prices.ts: monthly figures render
+ * exactly; yearly mode shows the exact monthly-equivalent at the
+ * advertised -25% plus a "billed annually" caption with the annual
+ * total.
+ *
+ * Feature bullets are the plans' real quotas from `planLimits` —
+ * leads, campaigns, connected accounts and emails per month.
  */
+
+interface PlanCard {
+  plan: PlanType;
+  prices: PlanPrices;
+  icon: typeof Zap;
+  aurora: AuroraVariant;
+  tagline: string;
+  cta: { href: string; label: string };
+}
+
+const PLAN_CARDS: PlanCard[] = [
+  {
+    plan: "free",
+    prices: PLAN_PRICES.free,
+    icon: Sprout,
+    aurora: "seat",
+    tagline: "Start with the core platform, free.",
+    cta: { href: "/signup", label: "Get started free" },
+  },
+  {
+    plan: "starter",
+    prices: PLAN_PRICES.starter,
+    icon: Zap,
+    aurora: "avatar",
+    tagline: "For solo founders and early SDRs",
+    cta: { href: "/signup", label: "Get started" },
+  },
+  {
+    plan: "growth",
+    prices: PLAN_PRICES.growth,
+    icon: Gem,
+    aurora: "agency",
+    tagline: "For growing sales teams",
+    cta: { href: "/signup", label: "Get started" },
+  },
+  {
+    plan: "agency",
+    prices: PLAN_PRICES.agency,
+    icon: Briefcase,
+    aurora: "seat",
+    tagline: "For agencies & large SDR pods",
+    cta: { href: "/demo", label: "Request a call" },
+  },
+];
+
+function formatCount(value: number): string {
+  return value.toLocaleString("en-US");
+}
+
 export function HomePricing() {
   const [billing, setBilling] = useState<BillingCycle>("monthly");
   const yearly = billing === "yearly";
@@ -48,214 +102,81 @@ export function HomePricing() {
         </div>
 
         <div className="mx-auto mt-14 grid max-w-5xl grid-cols-1 gap-6 lg:grid-cols-2">
-          {/* Outreach seat */}
-          <div className="relative overflow-hidden rounded-[2rem] shadow-2xl ring-1 ring-white/10">
-            <AuroraBg variant="seat" />
-            <div className="relative flex h-full flex-col p-8">
-              <div className="flex items-center gap-2 text-white">
-                <Zap className="h-5 w-5 fill-white" />
-                <h3 className="text-17 font-semibold">Outreach seat</h3>
-              </div>
-              <p className="mt-3 max-w-[260px] text-14 leading-relaxed text-white/70">
-                For running campaigns from LinkedIn profiles you connect to
-                your workspace
-              </p>
-              <div className="mt-7 flex flex-wrap items-end gap-x-2.5 gap-y-2">
-                <span className="text-36 font-semibold leading-none text-white sm:text-54">
-                  {formatPrice(priceFor(SEAT_PRICES, billing))}
-                </span>
-                <span className="pb-1 text-15 text-white/60">/mo</span>
-                <span className="mb-1 rounded-full border border-purple-400/40 bg-purple-600/30 px-2.5 py-0.5 text-11 font-semibold text-purple-100">
-                  per seat
-                </span>
-              </div>
-              {yearly && (
-                <p className="mt-3 text-13 text-white/60">
-                  Billed annually —{" "}
-                  {formatAnnualTotal(SEAT_PRICES.yearlyTotal)}/year
-                </p>
-              )}
-
-              <Link
-                href="/signup"
-                className="mt-8 flex h-12 w-full items-center justify-center rounded-full border border-white/15 bg-white/10 text-15 font-semibold text-white backdrop-blur-md transition-all duration-200 hover:bg-white/20"
+          {PLAN_CARDS.map((card) => {
+            const limits = planLimits[card.plan];
+            const name =
+              card.plan === "free"
+                ? "Free"
+                : card.plan.charAt(0).toUpperCase() + card.plan.slice(1);
+            const Icon = card.icon;
+            return (
+              <div
+                key={card.plan}
+                className="relative overflow-hidden rounded-[2rem] shadow-2xl ring-1 ring-white/10"
               >
-                Try it free for 14 days
-              </Link>
-
-              <div className="mt-9">
-                <div className="text-15 font-bold text-white">
-                  What each seat includes
-                </div>
-                <ul className="mt-4 space-y-3">
-                  <li className="flex items-start gap-2.5 text-14 text-white/85">
-                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-white" />
-                    <span>
-                      Connect and manage{" "}
-                      <Linkedin className="inline h-3.5 w-3.5 text-white" />{" "}
-                      accounts
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5 text-14 text-white/85">
-                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-white" />
-                    <span>
-                      Run inbound and outbound campaigns
-                      <span className="mt-1 block text-12 leading-relaxed text-white/50">
-                        Inbound campaigns speak to people already in your
-                        network, while outbound campaigns open conversations
-                        with new prospects
-                      </span>
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5 text-14 text-white/85">
-                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-white" />
-                    <span>Access to the unified inbox</span>
-                  </li>
-                  <li className="flex items-start gap-2.5 text-14 text-white/85">
-                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-white" />
-                    <span>Integrations with third-party tools</span>
-                  </li>
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          {/* Agency */}
-          <div className="relative overflow-hidden rounded-[2rem] shadow-2xl ring-1 ring-white/10">
-            <AuroraBg variant="agency" />
-            <div className="relative flex h-full flex-col p-8">
-              <div className="flex items-center gap-2 text-white">
-                <Briefcase className="h-5 w-5" />
-                <h3 className="text-17 font-semibold">Agency</h3>
-              </div>
-              <p className="mt-3 max-w-[260px] text-14 leading-relaxed text-white/70">
-                For agencies running outreach across client accounts and
-                teams.
-              </p>
-              <div className="mt-7">
-                <div className="text-13 text-white/60">From:</div>
-                <div className="mt-1 flex flex-wrap items-end gap-x-2.5 gap-y-2">
-                  <span className="text-36 font-semibold leading-none text-white sm:text-54">
-                    {formatPrice(priceFor(AGENCY_PRICES, billing))}
-                  </span>
-                  <span className="pb-1 text-15 text-white/60">/20 seats</span>
-                  <span className="mb-1 rounded-full border border-purple-400/40 bg-purple-600/30 px-2.5 py-0.5 text-11 font-semibold text-purple-100">
-                    +{formatPrice(priceFor(AGENCY_EXTRA_SEAT_PRICES, billing))}{" "}
-                    per new seat
-                  </span>
-                </div>
-                {yearly && (
-                  <p className="mt-3 text-13 text-white/60">
-                    {formatAnnualTotal(AGENCY_PRICES.yearlyTotal)} billed
-                    annually · extra seats{" "}
-                    {formatPrice(AGENCY_EXTRA_SEAT_PRICES.yearlyMonthlyEq)}/mo
-                    billed annually
+                <AuroraBg variant={card.aurora} />
+                <div className="relative flex h-full flex-col p-8">
+                  <div className="flex items-center gap-2 text-white">
+                    <Icon className="h-5 w-5" />
+                    <h3 className="text-17 font-semibold">{name}</h3>
+                  </div>
+                  <p className="mt-3 max-w-[260px] text-14 leading-relaxed text-white/70">
+                    {card.tagline}
                   </p>
-                )}
-              </div>
-
-              <Link
-                href="/demo"
-                className="mt-8 flex h-12 w-full items-center justify-center rounded-full border border-white/15 bg-white/10 text-15 font-semibold text-white backdrop-blur-md transition-all duration-200 hover:bg-white/20"
-              >
-                Book an agency call
-              </Link>
-
-              <div className="mt-9">
-                <div className="text-15 font-bold text-white">
-                  Agency essentials included
-                </div>
-                <ul className="mt-4 space-y-3">
-                  {[
-                    "Onboarding via Slack",
-                    "White-label client reporting",
-                    "Collaboration for your whole team",
-                    "Help migrating existing profiles",
-                  ].map((feat) => (
-                    <li
-                      key={feat}
-                      className="flex items-start gap-2.5 text-14 text-white/85"
-                    >
-                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-white" />
-                      <span>{feat}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          {/* Outreach avatar — wide card */}
-          <div className="relative overflow-hidden rounded-[2rem] shadow-2xl ring-1 ring-white/10 lg:col-span-2">
-            <AuroraBg variant="avatar" />
-            <div className="relative grid gap-8 p-8 md:grid-cols-2">
-              <div>
-                <div className="flex items-center gap-2 text-white">
-                  <Gem className="h-5 w-5" />
-                  <h3 className="text-17 font-semibold">Outreach avatar</h3>
-                </div>
-                <p className="mt-3 max-w-[280px] text-14 leading-relaxed text-white/70">
-                  Add ready-to-use LinkedIn profiles to your workspace and
-                  shape them around your offer
-                </p>
-                <div className="mt-7 flex flex-wrap items-end gap-x-2.5 gap-y-2">
-                  <span className="text-36 font-semibold leading-none text-white sm:text-54">
-                    {formatPrice(priceFor(AVATAR_PRICES, billing))}
-                  </span>
-                  <span className="pb-1 text-15 text-white/60">/month</span>
-                  <span className="mb-1 rounded-full border border-purple-400/40 bg-purple-600/30 px-2.5 py-0.5 text-11 font-semibold text-purple-100">
-                    3 profiles included
-                  </span>
-                </div>
-                {yearly && (
-                  <p className="mt-3 text-13 text-white/60">
-                    {formatAnnualTotal(AVATAR_PRICES.yearlyTotal)} billed
-                    annually
-                  </p>
-                )}
-                <Link
-                  href="/avatars"
-                  className="mt-8 flex h-12 w-full items-center justify-center rounded-full border border-white/15 bg-white/10 text-15 font-semibold text-white backdrop-blur-md transition-all duration-200 hover:bg-white/20"
-                >
-                  See rented profiles
-                </Link>
-              </div>
-
-              <div className="md:pt-1">
-                <div className="flex md:justify-end">
-                  <BillingToggle
-                    size="sm"
-                    billing={billing}
-                    onChange={setBilling}
-                  />
-                </div>
-                <div className="mt-6 text-15 font-bold text-white">
-                  Ready when you are
-                </div>
-                <ul className="mt-4 space-y-3">
-                  <li className="flex items-start gap-2.5 text-14 text-white/85">
-                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-white" />
-                    <span className="rounded-full border border-white/25 bg-white/10 px-2.5 py-0.5 text-13 font-medium text-white">
-                      3x Outreach seat included
+                  <div className="mt-7 flex flex-wrap items-end gap-x-2.5 gap-y-2">
+                    <span className="text-36 font-semibold leading-none text-white sm:text-54">
+                      {formatPrice(priceFor(card.prices, billing))}
                     </span>
-                  </li>
-                  {[
-                    "Profiles tailored to your market",
-                    "Delivered straight into your workspace",
-                    "Covered by a replacement guarantee",
-                  ].map((feat) => (
-                    <li
-                      key={feat}
-                      className="flex items-start gap-2.5 text-14 text-white/85"
-                    >
-                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-white" />
-                      <span>{feat}</span>
-                    </li>
-                  ))}
-                </ul>
+                    <span className="pb-1 text-15 text-white/60">/mo</span>
+                  </div>
+                  {yearly && card.prices.yearlyTotal > 0 && (
+                    <p className="mt-3 text-13 text-white/60">
+                      Billed annually —{" "}
+                      {formatAnnualTotal(card.prices.yearlyTotal)}/year
+                    </p>
+                  )}
+                  {yearly && card.prices.yearlyTotal === 0 && (
+                    <p className="mt-3 text-13 text-white/60">
+                      Free — no card required
+                    </p>
+                  )}
+
+                  <Link
+                    href={card.cta.href}
+                    className="mt-8 flex h-12 w-full items-center justify-center rounded-full border border-white/15 bg-white/10 text-15 font-semibold text-white backdrop-blur-md transition-all duration-200 hover:bg-white/20"
+                  >
+                    {card.cta.label}
+                  </Link>
+
+                  <div className="mt-9">
+                    <div className="text-15 font-bold text-white">
+                      What {name} includes
+                    </div>
+                    <ul className="mt-4 space-y-3">
+                      {[
+                        `${formatCount(limits.leads)} leads`,
+                        `${formatCount(limits.campaigns)} campaigns`,
+                        `${formatCount(limits.accounts)} connected account${limits.accounts === 1 ? "" : "s"}`,
+                        `${formatCount(limits.emailsPerMonth)} emails a month`,
+                      ].map((feat) => (
+                        <li
+                          key={feat}
+                          className="flex items-start gap-2.5 text-14 text-white/85"
+                        >
+                          <Check className="mt-0.5 h-4 w-4 shrink-0 text-white" />
+                          <span>{feat}</span>
+                        </li>
+                      ))}
+                      <li className="flex items-start gap-2.5 text-14 text-white/85">
+                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-white" />
+                        <span>Email campaigns, with every reply in the email inbox</span>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
+            );
+          })}
         </div>
 
         <div className="mt-12 text-center">

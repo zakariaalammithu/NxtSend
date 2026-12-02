@@ -16,8 +16,14 @@ import {
  * baked artwork is retired. Each card is now a NxtSend-styled
  * composition built in JSX/CSS: the owner's supplied headshots
  * (public/images/people/) plus native UI elements (voice-note player,
- * language/timezone rows, sequence steps, A/B variants, a message
- * thread). Nothing here is a screenshot of another product.
+ * language rows, sequence steps, a message thread). Nothing here is a
+ * screenshot of another product.
+ *
+ * Honesty (Fix-Bill, BILL-02/UI-06): no split-testing card — variant
+ * testing does not exist in the product. Voice notes are delivered as
+ * email attachments only; custom variables and attachments apply to
+ * email steps; automatic translation requires a connected AI
+ * provider; there is no timezone-aware sending.
  */
 
 const chipClass =
@@ -97,11 +103,11 @@ function VoiceNoteVisual() {
   );
 }
 
-/* ── Card 3 visual: languages + timezones ─────────────────────────────── */
+/* ── Card 3 visual: languages ──────────────────────────────────────────── */
 const LANGUAGE_ROWS = [
-  { photo: "/images/people/paola-marinone.jpg", name: "Paola M.", lang: "ES · Español", place: "Madrid · UTC+1" },
-  { photo: "/images/people/misti-morgenstern.jpg", name: "Misti M.", lang: "FR · Français", place: "Lyon · UTC+1" },
-  { photo: "/images/people/michael-jessimy.jpg", name: "Michael J.", lang: "DE · Deutsch", place: "Berlin · UTC+1" },
+  { photo: "/images/people/paola-marinone.jpg", name: "Paola M.", lang: "ES · Español", place: "Madrid" },
+  { photo: "/images/people/misti-morgenstern.jpg", name: "Misti M.", lang: "FR · Français", place: "Lyon" },
+  { photo: "/images/people/michael-jessimy.jpg", name: "Michael J.", lang: "DE · Deutsch", place: "Berlin" },
 ] as const;
 
 function LanguageVisual() {
@@ -124,7 +130,6 @@ function LanguageVisual() {
             <span className="shrink-0 rounded-full bg-white/15 px-2.5 py-1 text-11 font-semibold text-white">
               {row.lang}
             </span>
-            <span className="hidden shrink-0 text-11 text-white/55 sm:block">Sends 09:00 local</span>
           </li>
         ))}
       </ul>
@@ -180,56 +185,6 @@ function CampaignShapeVisual() {
             )}
           </span>
         ))}
-      </div>
-    </div>
-  );
-}
-
-/* ── Card 5 visual: A/B variants ──────────────────────────────────────── */
-function AbTestVisual() {
-  return (
-    <div className="grid w-full max-w-md grid-cols-2 gap-3">
-      <div className="rounded-3xl bg-white/10 p-4 ring-1 ring-white/15 backdrop-blur-md">
-        <div className="flex items-center justify-between">
-          <span className="text-11 font-bold uppercase tracking-wider text-white/70">Variant A</span>
-          <span className="rounded-full bg-gradient-brand px-2 py-0.5 text-10 font-bold text-white">Winner</span>
-        </div>
-        <Image
-          src="/images/people/bill-bradford.jpg"
-          alt="Dr. Bill Bradford"
-          width={80}
-          height={80}
-          className="mt-3 h-10 w-10 rounded-full object-cover object-top ring-2 ring-white/30"
-        />
-        <div className="mt-3 space-y-1.5" aria-hidden="true">
-          <div className="h-1.5 w-full rounded-full bg-white/25" />
-          <div className="h-1.5 w-4/5 rounded-full bg-white/25" />
-        </div>
-        <div className="mt-4" aria-hidden="true">
-          <div className="h-2 w-full overflow-hidden rounded-full bg-white/15">
-            <div className="h-full w-[68%] rounded-full bg-purple-300" />
-          </div>
-          <div className="mt-1.5 text-11 text-white/60">Replies · 68%</div>
-        </div>
-      </div>
-      <div className="rounded-3xl bg-white/5 p-4 ring-1 ring-white/10 backdrop-blur-md">
-        <span className="text-11 font-bold uppercase tracking-wider text-white/50">Variant B</span>
-        <div className="mt-3 flex h-10 items-center" aria-hidden="true">
-          <div className="space-y-1.5">
-            <div className="h-1.5 w-16 rounded-full bg-white/20" />
-            <div className="h-1.5 w-12 rounded-full bg-white/20" />
-          </div>
-        </div>
-        <div className="mt-3 space-y-1.5" aria-hidden="true">
-          <div className="h-1.5 w-full rounded-full bg-white/15" />
-          <div className="h-1.5 w-3/5 rounded-full bg-white/15" />
-        </div>
-        <div className="mt-4" aria-hidden="true">
-          <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-            <div className="h-full w-[41%] rounded-full bg-white/40" />
-          </div>
-          <div className="mt-1.5 text-11 text-white/45">Replies · 41%</div>
-        </div>
       </div>
     </div>
   );
@@ -379,7 +334,7 @@ export function BentoFeatures() {
                 Messages that read like a person wrote them
               </h3>
               <div className="mt-4 flex flex-wrap gap-2">
-                {["AI personalisation", "Custom variables", "Attachments"].map((chip) => (
+                {["AI personalisation", "Custom variables (email steps)", "Email attachments"].map((chip) => (
                   <span key={chip} className={chipClass}>
                     {chip}
                   </span>
@@ -390,39 +345,31 @@ export function BentoFeatures() {
 
           {/* Card 2 — voice notes (narrow) */}
           <div className="group relative flex h-[400px] flex-col overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#3b1470] via-[#1d0b40] to-black-900 shadow-2xl ring-1 ring-white/10 lg:col-span-5 lg:h-[460px]">
-            <CardHeader title="Get noticed in a busy inbox" chips={["Voice notes"]} />
+            <CardHeader title="Get noticed in a busy inbox" chips={["Voice notes via email"]} />
             <Stage>
               <VoiceNoteVisual />
             </Stage>
           </div>
 
-          {/* Card 3 — language / timezone (medium) */}
+          {/* Card 3 — language (medium) */}
           <div className="group relative flex h-[400px] flex-col overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#123a6b] via-[#0d1440] to-black-900 shadow-2xl ring-1 ring-white/10 lg:col-span-7 lg:h-[460px]">
             <CardHeader
-              title="Their language, their timezone"
-              chips={["Automatic translation", "Timezone-aware sending"]}
+              title="Messages in their language"
+              chips={["Automatic translation", "Needs a connected AI provider"]}
             />
             <Stage>
               <LanguageVisual />
             </Stage>
           </div>
 
-          {/* Card 4 — campaign shapes (medium) */}
-          <div className="group relative flex h-[400px] flex-col overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#4a154b] via-[#20093a] to-black-900 shadow-2xl ring-1 ring-white/10 lg:col-span-7 lg:h-[460px]">
+          {/* Card 4 — campaign shapes (wide) */}
+          <div className="group relative flex h-[400px] flex-col overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#4a154b] via-[#20093a] to-black-900 shadow-2xl ring-1 ring-white/10 lg:col-span-12 lg:h-[460px]">
             <CardHeader
               title="A campaign shape for every goal"
               chips={["Connection requests", "Message sequences", "Reactions"]}
             />
             <Stage>
               <CampaignShapeVisual />
-            </Stage>
-          </div>
-
-          {/* Card 5 — A/B testing (narrow) */}
-          <div className="group relative flex h-[400px] flex-col overflow-hidden rounded-[2rem] bg-gradient-to-br from-[#173a2e] via-[#0c1f33] to-black-900 shadow-2xl ring-1 ring-white/10 lg:col-span-5 lg:h-[460px]">
-            <CardHeader title="Test variations, keep what works" chips={["A/B testing"]} />
-            <Stage>
-              <AbTestVisual />
             </Stage>
           </div>
         </div>

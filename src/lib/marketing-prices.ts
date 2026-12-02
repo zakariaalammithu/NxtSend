@@ -1,15 +1,31 @@
 /**
  * Shared price model for the marketing surfaces (homepage pricing
- * section, /pricing cards + comparison-table header, /avatars and
- * /agency pricing cards).
+ * section, /pricing cards + comparison-table header, /agency pricing
+ * card).
  *
- * Monthly figures are the long-standing advertised prices. Yearly
- * billing applies the discount the site already advertises on every
- * toggle badge ("up to -25%"): the annual total is exactly 9 monthly
- * payments (12 × 0.75), and the monthly-equivalent is that total
- * divided by 12. All values are exact — nothing is rounded in the
- * model; formatting helpers decide how a figure is displayed.
+ * The model is the in-app FLAT catalog (BILL-02, decided 2026-12-02):
+ * Free $0, Starter $49/mo, Growth $149/mo, Agency $299/mo — the only
+ * model checkout actually charges (quantity 1). The per-seat model
+ * this file used to carry (a per-seat price, a 20-seat agency bundle
+ * and an avatar add-on) is removed, not reconciled: there is no
+ * per-seat price, no avatar product and no extra-seat price anywhere
+ * in marketing.
+ *
+ * Yearly billing applies the discount the site already advertises on
+ * every toggle badge ("up to -25%"): the annual total is exactly 9
+ * monthly payments (12 × 0.75), and the monthly-equivalent is that
+ * total divided by 12. All values are exact — nothing is rounded in
+ * the model; formatting helpers decide how a figure is displayed.
+ *
+ * OPEN OWNER QUESTION (do not re-decide in code): which pricing model
+ * is real — the flat catalog here, or the per-seat / agency-bundle /
+ * avatar model — and what are the actual Stripe Price IDs and their
+ * amounts (monthly and annual) in the live Stripe Dashboard? The
+ * verbatim question is recorded in the Fix-Bill repair report.
  */
+
+import { PLAN_CATALOG, type BillingInterval } from "./billing/plans";
+import type { PlanType } from "@/types";
 
 export type BillingCycle = "monthly" | "yearly";
 
@@ -24,36 +40,38 @@ export interface PlanPrices {
   savePerYear: number;
 }
 
-/** Outreach seat — $49/mo per seat. */
-export const SEAT_PRICES: PlanPrices = {
-  monthly: 49,
-  yearlyMonthlyEq: 36.75,
-  yearlyTotal: 441,
-  savePerYear: 147,
-};
-
-/** Agency — $499/mo for 20 seats included. */
-export const AGENCY_PRICES: PlanPrices = {
-  monthly: 499,
-  yearlyMonthlyEq: 374.25,
-  yearlyTotal: 4491,
-  savePerYear: 1497,
-};
-
-/** Agency — each additional seat beyond the included 20. */
-export const AGENCY_EXTRA_SEAT_PRICES: PlanPrices = {
-  monthly: 20,
-  yearlyMonthlyEq: 15,
-  yearlyTotal: 180,
-  savePerYear: 60,
-};
-
-/** Outreach avatar — $387/mo, 3 profiles included. */
-export const AVATAR_PRICES: PlanPrices = {
-  monthly: 387,
-  yearlyMonthlyEq: 290.25,
-  yearlyTotal: 3483,
-  savePerYear: 1161,
+/**
+ * Flat-catalog prices per plan, derived from the single source of
+ * truth in `src/lib/billing/plans.ts` — never a second set of figures.
+ */
+export const PLAN_PRICES: Record<PlanType, PlanPrices> = {
+  free: {
+    monthly: 0,
+    yearlyMonthlyEq: 0,
+    yearlyTotal: 0,
+    savePerYear: 0,
+  },
+  starter: {
+    monthly: PLAN_CATALOG.starter.monthlyPriceUsd,
+    yearlyMonthlyEq: PLAN_CATALOG.starter.annualMonthlyEquivalentUsd,
+    yearlyTotal: PLAN_CATALOG.starter.annualTotalUsd,
+    savePerYear:
+      PLAN_CATALOG.starter.monthlyPriceUsd * 12 - PLAN_CATALOG.starter.annualTotalUsd,
+  },
+  growth: {
+    monthly: PLAN_CATALOG.growth.monthlyPriceUsd,
+    yearlyMonthlyEq: PLAN_CATALOG.growth.annualMonthlyEquivalentUsd,
+    yearlyTotal: PLAN_CATALOG.growth.annualTotalUsd,
+    savePerYear:
+      PLAN_CATALOG.growth.monthlyPriceUsd * 12 - PLAN_CATALOG.growth.annualTotalUsd,
+  },
+  agency: {
+    monthly: PLAN_CATALOG.agency.monthlyPriceUsd,
+    yearlyMonthlyEq: PLAN_CATALOG.agency.annualMonthlyEquivalentUsd,
+    yearlyTotal: PLAN_CATALOG.agency.annualTotalUsd,
+    savePerYear:
+      PLAN_CATALOG.agency.monthlyPriceUsd * 12 - PLAN_CATALOG.agency.annualTotalUsd,
+  },
 };
 
 /** The per-month figure to display for a plan in a given cycle. */
@@ -72,4 +90,9 @@ export function formatPrice(value: number): string {
 /** Format an annual total with a thousands separator ("$4,491"). */
 export function formatAnnualTotal(value: number): string {
   return `$${value.toLocaleString("en-US")}`;
+}
+
+/** BillingInterval ("annual") vs BillingCycle ("yearly") bridge. */
+export function cycleToInterval(billing: BillingCycle): BillingInterval {
+  return billing === "yearly" ? "annual" : "monthly";
 }

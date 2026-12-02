@@ -29,6 +29,18 @@
  *
  * Plan changes happen ONLY here (from verified events), never from the
  * checkout route: creating a checkout session is not a payment.
+ *
+ * Multi-item subscriptions (BILL-07): the primary (first) line item is
+ * mapped to a plan; any further items are NOT silently dropped — the
+ * apply step logs them and returns the distinct action
+ * `subscription_upserted_multi_item`, and the full event payload (all
+ * items) is already stored in `billing_events`, so the admin
+ * Transactions view shows the unmapped items.
+ *
+ * Idempotency race (BILL-08): the record-then-apply flow is
+ * check-then-insert, so a concurrent redelivery can hit the
+ * `billing_events.event_id` UNIQUE constraint. A unique-violation on
+ * `recordEvent` is treated as a duplicate (200), never a 500.
  */
 
 import type Stripe from "stripe";
@@ -115,8 +127,33 @@ function periodEndIso(sub: Stripe.Subscription): string | null {
   return typeof raw === "number" ? new Date(raw * 1000).toISOString() : null;
 }
 
-function firstPriceId(sub: Stripe.Subscription): string | null {
-  return sub.items?.data?.[0]?.price?.id ?? null;
+/**
+ * Split a subscription's line items into the primary item (mapped to a
+ * plan) and the rest (logged, never silently dropped — BILL-07).
+ * The primary item is the first line item, matching Stripe's ordering.
+ */
+export function splitSubscriptionItems(sub: Stripe.Subscription): {
+  primaryPriceId: string | null;
+  extraPriceIds: string[];
+} {
+  const ids = (sub.items?.data ?? [])
+    .map((item) => item?.price?.id ?? null)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  return { primaryPriceId: ids[0] ?? null, extraPriceIds: ids.slice(1) };
+}
+
+/**
+ * True when an error is a unique-constraint violation on the
+ * idempotency record (BILL-08) — Postgres 23505 via PostgREST/Supabase
+ * (`code: "23505"`) or the "duplicate key" message text. Any other
+ * error is a real failure and must still surface as a 500.
+ */
+export function isUniqueViolation(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const record = err as { code?: unknown; message?: unknown };
+  if (record.code === "23505" || record.code === 23505) return true;
+  const message = typeof record.message === "string" ? record.message : "";
+  return /duplicate key|unique constraint|already exists/i.test(message);
 }
 
 async function applySubscription(
@@ -126,7 +163,17 @@ async function applySubscription(
   priceToPlan: (priceId: string) => PlanType | null,
   onSubscriptionChanged?: StripeWebhookDeps["onSubscriptionChanged"]
 ): Promise<string> {
-  const priceId = firstPriceId(sub);
+  const { primaryPriceId: priceId, extraPriceIds } = splitSubscriptionItems(sub);
+  if (extraPriceIds.length > 0) {
+    // BILL-07: multi-item subscription — map the primary item, log the
+    // rest explicitly. The full event payload (all items) is stored in
+    // billing_events by the pipeline, so the admin Transactions view
+    // shows the unmapped items; this log line + the distinct action
+    // below are the flag that they were not silently dropped.
+    console.warn(
+      `[NxtSend] Stripe subscription ${sub.id} has ${extraPriceIds.length} additional line item(s) beyond the primary price ${priceId}: ${extraPriceIds.join(", ")}. Only the primary item was mapped to a plan.`
+    );
+  }
   const plan = priceId ? priceToPlan(priceId) : null;
   if (!plan) {
     return "ignored_unknown_price";
@@ -150,7 +197,9 @@ async function applySubscription(
   } catch (err) {
     console.error("[NxtSend] onSubscriptionChanged callback failed (Stripe processing unaffected):", err);
   }
-  return "subscription_upserted";
+  return extraPriceIds.length > 0
+    ? "subscription_upserted_multi_item"
+    : "subscription_upserted";
 }
 
 export async function applyStripeEvent(
@@ -281,7 +330,17 @@ export async function handleStripeWebhook(args: {
     return { status: 200, body: { received: true, duplicate: true } };
   }
 
-  await deps.store.recordEvent(event.id, event.type, event);
+  // BILL-08: check-then-insert races under concurrent redelivery — a
+  // unique-violation here means the other delivery already recorded
+  // the event, so treat it as a duplicate (200), never a 500.
+  try {
+    await deps.store.recordEvent(event.id, event.type, event);
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return { status: 200, body: { received: true, duplicate: true } };
+    }
+    throw err;
+  }
   try {
     const action = await applyStripeEvent(event, deps);
     // Best-effort: close out any earlier failure rows for this event

@@ -108,11 +108,15 @@ describe("P8 Stage B — /support honesty", () => {
     expect(html).toContain("Frequently asked questions");
   });
 
-  it("never mentions credits — billing is subscriptions + plan limits", () => {
+  it("never mentions credits — billing is subscriptions + plan limits; flat catalog only", () => {
     expect(html).not.toMatch(/credit/i);
     expect(html).toContain("$49");
-    expect(html).toContain("$499");
-    expect(html).toContain("$387");
+    expect(html).toContain("$149");
+    expect(html).toContain("$299");
+    expect(html).not.toContain("$499");
+    expect(html).not.toContain("$387");
+    expect(html).not.toMatch(/14-day/i);
+    expect(html).not.toMatch(/per seat/i);
   });
 });
 
@@ -123,8 +127,12 @@ describe("P8 Stage B — legal pages", () => {
     expect(html).not.toContain("Draft Template");
     expect(html).not.toContain("Legal Notice");
     expect(html).toContain("$49");
-    expect(html).toContain("$499");
-    expect(html).toContain("$387");
+    expect(html).toContain("$149");
+    expect(html).toContain("$299");
+    // Flat catalog only (Fix-Bill): the old per-seat / avatar prices
+    // ($499 agency bundle, $387 avatars) must not appear here.
+    expect(html).not.toContain("$499");
+    expect(html).not.toContain("$387");
     expect(html).toContain("hello@nxtsend.com");
     expect(html).not.toMatch(/residential prox/i);
     expect(html).not.toMatch(/legal@nxtsend\.com/);

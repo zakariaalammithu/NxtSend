@@ -25,6 +25,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
       { label: "Overview", href: "/admin", icon: "LayoutDashboard" },
       { label: "My Campaigns", href: "/admin/my-campaigns", icon: "Target" },
       { label: "Users", href: "/admin/users", icon: "Users" },
+      { label: "Workspaces", href: "/admin/workspaces", icon: "Building2" },
       { label: "Campaigns", href: "/admin/campaigns", icon: "Megaphone" },
       { label: "Leads", href: "/admin/leads", icon: "UserSearch" },
       { label: "CRM", href: "/admin/crm", icon: "Database" },

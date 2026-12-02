@@ -21,6 +21,8 @@ import {
   stashReferralCodeFromUrl,
 } from "@/lib/referrals/capture";
 import { Eye, EyeOff, Loader2, AlertCircle, ArrowRight } from "lucide-react";
+import { useToast } from "@/components/ui/Toast";
+import type { IntegrationKind } from "@/lib/integrations-center/types";
 
 const signupSchema = z
   .object({
@@ -61,13 +63,25 @@ function getPasswordStrength(password: string): {
 export default function SignupForm({
   redirect,
   errorCode,
+  integration,
 }: {
   /** Post-login target from ?redirect= (sanitised here). */
   redirect?: string;
   /** Safe error code from ?error=, if any. */
   errorCode?: string;
+  /**
+   * Chosen integration from ?integration=, resolved server-side in
+   * page.tsx (UI-28). `name`/`kind` are null for an unknown slug.
+   */
+  integration?: {
+    slug: string;
+    name: string | null;
+    tagline: string | null;
+    kind: IntegrationKind | null;
+  } | null;
 }) {
   const router = useRouter();
+  const { toast } = useToast();
   const target = sanitizeRedirectTarget(redirect);
   // Admin "Close signups" flag (System Settings / Emergency Controls).
   // Read from the public settings endpoint; while it loads, the form
@@ -162,6 +176,7 @@ export default function SignupForm({
 
       if (error) {
         setServerError(error.message);
+        toast(error.message, "error");
         return;
       }
 
@@ -178,6 +193,7 @@ export default function SignupForm({
         setConfirmationNotice(
           `Account created. Please check ${data.email} for a verification link to activate your account. Your workspace will be created automatically when you first sign in.`
         );
+        toast("Account created — check your email for the verification link.", "success");
         return;
       }
 
@@ -190,10 +206,12 @@ export default function SignupForm({
       // exists (best-effort, never blocks the redirect).
       await recordPendingReferral();
 
+      toast("Welcome to NxtSend — your workspace is ready.", "success");
       router.push(target);
       router.refresh();
     } catch {
       setServerError("An unexpected error occurred during signup.");
+      toast("An unexpected error occurred during signup.", "error");
     }
   };
 
@@ -242,9 +260,41 @@ export default function SignupForm({
           Create your account
         </h2>
         <p className="mt-1.5 text-14 text-black-300">
-          Start your 14-day free trial. No credit card required.
+          Start on the Free plan — it costs nothing and needs no card.
         </p>
       </div>
+
+      {/* UI-28: chosen integration context from ?integration=.
+          Adapter-kind entries point at the Integration Center for
+          their real connection status (no connection is promised
+          here); unknown or unavailable entries get an honest note. */}
+      {integration ? (
+        <div className="mb-5 rounded-xl border border-purple-500/30 bg-purple-600/10 p-3.5 text-13 text-purple-200 flex items-start gap-2.5">
+          <AlertCircle className="h-4.5 w-4.5 shrink-0 text-purple-400 mt-0.5" />
+          <span>
+            {integration.kind === "adapter" ? (
+              <>
+                You came here from the {integration.name} page
+                {integration.tagline ? ` — ${integration.tagline}.` : "."} After
+                creating your workspace, find {integration.name} in the
+                Integration Center to see its connection status.
+              </>
+            ) : integration.name ? (
+              <>
+                {integration.name} isn&apos;t available to connect yet — no
+                public API exists for it. You can still create your account
+                and explore the rest of NxtSend.
+              </>
+            ) : (
+              <>
+                The integration you came from (&ldquo;{integration.slug}&rdquo;)
+                isn&apos;t available to connect. You can still create your
+                account and explore the rest of NxtSend.
+              </>
+            )}
+          </span>
+        </div>
+      ) : null}
 
       {/* Demo notice banner */}
       {demoNotice && (

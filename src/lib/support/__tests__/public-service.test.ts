@@ -72,7 +72,7 @@ describe("guest conversation lifecycle", () => {
     }>;
     expect(messages.length).toBe(2);
     expect(messages[1].sender_type).toBe("ai");
-    expect(messages[1].body).toContain("$49 per seat per month");
+    expect(messages[1].body).toContain("Starter $49");
 
     const stored = await store.listMessages(conversationId, { includeInternal: true });
     const botReply = stored.find((m) => m.sender_type === "ai" && m.metadata.engine === "kb_match");

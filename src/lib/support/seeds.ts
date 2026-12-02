@@ -11,7 +11,7 @@
  *  - NO credits / prepaid-balance content (NxtSend has none) — the one
  *    billing entry about credits exists only to DENY them.
  *  - NO "Academy API Docs" claim (contradicted by /developers).
- *  - NO white-label claim (contradicted by the pricing FAQ).
+ *  - NO full-rebranding claim (contradicted by the pricing FAQ).
  *  - NO proxy claims (pages disagree; not seeded).
  *  - NO invented support hours, response times or SLAs anywhere.
  *
@@ -56,7 +56,7 @@ export const SEED_CATEGORIES: SeedCategory[] = [
   { slug: "campaigns", name: "Campaigns", description: "Building campaigns, leads and sequences.", sort_order: 3 },
   { slug: "linkedin", name: "LinkedIn", description: "LinkedIn outreach, profiles and Avatars.", sort_order: 4 },
   { slug: "email", name: "Email", description: "Domains and mailboxes.", sort_order: 5 },
-  { slug: "billing", name: "Billing", description: "Plans, pricing, trials and invoices.", sort_order: 6 },
+  { slug: "billing", name: "Billing", description: "Plans, pricing and invoices.", sort_order: 6 },
   { slug: "integrations-developers", name: "Integrations & Developers", description: "Integration Center, webhooks and the API question.", sort_order: 7 },
   { slug: "contact-policies", name: "Contact & Policies", description: "How to reach us and the legal pages.", sort_order: 8 },
 ];
@@ -69,7 +69,7 @@ export const SEED_KNOWLEDGE: SeedKnowledge[] = [
     title: "How do I get started with NxtSend?",
     question: "How do I get started with NxtSend?",
     answer:
-      "The path is the same for every workspace: 1) Create your account on the sign-up page — your workspace is created with it. 2) Connect your sending accounts: a Gmail or Outlook mailbox via OAuth, and/or a sending domain for email campaigns; LinkedIn profiles are added on the Accounts page. 3) Import your leads on the Leads page. 4) Build a campaign with the four-step wizard (details, audience, sequence, launch review). 5) Launch, then follow replies in the unified inbox. The full guide is on the Support page.",
+      "The path is the same for every workspace: 1) Create your account on the sign-up page — your workspace is created with it. 2) Connect your sending accounts: a Gmail or Outlook mailbox via OAuth, and/or a sending domain for email campaigns; LinkedIn profiles are added on the Accounts page. 3) Import your leads on the Leads page. 4) Build a campaign with the four-step wizard (details, audience, sequence, launch review). 5) Launch, then follow replies in the email inbox. The full guide is on the Support page.",
     keywords: ["start", "begin", "setup", "onboarding", "first campaign", "new account"],
     related_url: "/support#getting-started",
     priority: 70,
@@ -157,7 +157,7 @@ export const SEED_KNOWLEDGE: SeedKnowledge[] = [
     title: "How do I set up a campaign?",
     question: "How do I set up a campaign?",
     answer:
-      "Campaigns are built in the wizard — Create → Audience → Sequence → Launch — and managed from the campaign list, which shows real performance per campaign. Audiences come from your leads; sequences mix email and LinkedIn steps with delays and optional A/B variants. Drafts save as you go and can be resumed later; pause, resume, archive or duplicate a campaign from its menu in the campaign list.",
+      "Campaigns are built in the wizard — Create → Audience → Sequence → Launch — and managed from the campaign list, which shows real performance per campaign. Audiences come from your leads; sequences mix email and LinkedIn steps with delays between them. Campaign drafts save as you go and can be resumed later; pause, resume, archive or duplicate a campaign from its menu in the campaign list.",
     keywords: ["campaign", "create campaign", "wizard", "sequence", "audience", "launch"],
     related_url: "/support#campaigns",
     priority: 70,
@@ -231,7 +231,7 @@ export const SEED_KNOWLEDGE: SeedKnowledge[] = [
     title: "Can I use my own profiles instead of renting?",
     question: "Can I use my own LinkedIn profiles instead of renting?",
     answer:
-      "Yes. You can connect your own LinkedIn profiles and use them in campaigns; renting profiles (Avatars) is optional, for teams that want additional outreach profiles without using their own.",
+      "Yes. You can connect your own LinkedIn profiles and use them in campaigns. Renting extra profiles is not something we offer today — there is no avatar rental or ordering flow in NxtSend.",
     keywords: ["own profiles", "my profiles", "renting", "avatars", "connect profile"],
     related_url: "/support#linkedin",
     priority: 55,
@@ -243,11 +243,11 @@ export const SEED_KNOWLEDGE: SeedKnowledge[] = [
     title: "Does NxtSend work with Sales Navigator?",
     question: "Does NxtSend work with Sales Navigator?",
     answer:
-      "Yes — NxtSend works with Sales Navigator audiences and lists. A Sales Navigator subscription is needed on at least one connected profile, per the pricing comparison.",
+      "No — Sales Navigator searches are not something we offer today. Audiences come from your own lead lists, imported as a CSV.",
     keywords: ["sales navigator", "sales nav", "linkedin premium", "lists"],
     related_url: "/pricing",
     priority: 55,
-    source: "Homepage/pricing FAQ + pricing comparison (per P10 audit trace)",
+    source: "Support page FAQ + /pricing (per P10 audit trace; rewritten 2026-12-02: Sales Navigator is not offered)"
   },
   {
     slug: "what-are-avatars",
@@ -255,11 +255,11 @@ export const SEED_KNOWLEDGE: SeedKnowledge[] = [
     title: "What are Avatars / rented profiles?",
     question: "What are Avatars or rented profiles?",
     answer:
-      "Avatars are rented LinkedIn outreach profiles. They are ordered inside the app and added straight to your workspace, ready to include in campaigns alongside your own profiles. Avatars are $387 per month with 3 profiles included.",
+      "Avatars would be rented LinkedIn outreach profiles — but they are not something we offer today. There is no avatar rental or ordering flow in NxtSend, and no avatar price.",
     keywords: ["avatars", "rented profiles", "rental", "profiles", "rent"],
     related_url: "/avatars",
     priority: 60,
-    source: "Support page → LinkedIn + Billing; src/lib/marketing-prices.ts",
+    source: "/avatars (rented profiles are not offered today)"
   },
   {
     slug: "linkedin-warmup-program",
@@ -306,8 +306,8 @@ export const SEED_KNOWLEDGE: SeedKnowledge[] = [
     title: "How much does NxtSend cost?",
     question: "How much does NxtSend cost?",
     answer:
-      "Outreach seats are $49 per seat per month. The Agency plan is $499 per month including 20 seats, plus $20 per additional seat. Avatars are $387 per month with 3 profiles included. Yearly billing takes 25% off: a seat works out to $36.75 per month ($441 per year), Agency to $374.25 per month ($4,491 per year), and Avatars to $290.25 per month ($3,483 per year).",
-    keywords: ["price", "pricing", "plans", "seats", "agency", "avatars", "yearly", "monthly", "subscription"],
+      "Plans are flat monthly rates: Free $0, Starter $49, Growth $149 and Agency $299 per month. Yearly billing takes 25% off: Starter $36.75 a month ($441 a year), Growth $111.75 a month ($1,341 a year), Agency $224.25 a month ($2,691 a year).",
+    keywords: ["price", "pricing", "plans", "agency", "yearly", "monthly", "subscription"],
     related_url: "/pricing",
     priority: 75,
     source: "src/lib/marketing-prices.ts + Support page → Billing & plans",
@@ -318,8 +318,8 @@ export const SEED_KNOWLEDGE: SeedKnowledge[] = [
     title: "Is there a free trial?",
     question: "Is there a free trial?",
     answer:
-      "Yes — the LinkedIn Outreach plan comes with a 14-day free trial, so you can run a first campaign before you pay anything. No card is required to start the trial.",
-    keywords: ["trial", "free", "14 day", "try before buying"],
+      "No — there is no free trial. You can start on the Free plan instead: it costs nothing and needs no card.",
+    keywords: ["trial", "free", "try before buying"],
     related_url: "/support#faq",
     priority: 60,
     source: "Support page FAQ; homepage/pricing (per P10 audit trace)",
@@ -327,11 +327,11 @@ export const SEED_KNOWLEDGE: SeedKnowledge[] = [
   {
     slug: "rented-profile-trial",
     category_slug: "billing",
-    title: "Can I try a rented profile for free?",
-    question: "Can I try a rented profile for free?",
+    title: "Can I rent a LinkedIn profile through NxtSend?",
+    question: "Can I rent a LinkedIn profile through NxtSend?",
     answer:
-      "Rented profiles are paid for upfront, so there is no free rental period. If a rented profile turns out not to be right for you, a 48-hour money-back window applies.",
-    keywords: ["avatars", "rented profile", "trial", "free rental", "refund", "money back"],
+      "Not today — rented LinkedIn profiles are not something we offer. There is no avatar rental or ordering flow in NxtSend.",
+    keywords: ["avatars", "rented profile", "rent", "rental"],
     related_url: "/support#faq",
     priority: 50,
     source: "Support page FAQ (/support#faq)",
@@ -342,7 +342,7 @@ export const SEED_KNOWLEDGE: SeedKnowledge[] = [
     title: "Does NxtSend use credits or a prepaid balance?",
     question: "Does NxtSend use credits or a prepaid balance?",
     answer:
-      "No. NxtSend billing is plan subscriptions with usage limits — there is no prepaid balance or credit system to top up. If you approach a plan limit, the dashboard's usage view shows it, and raising the limit means changing plan or seats.",
+      "No. NxtSend billing is plan subscriptions with usage limits — there is no prepaid balance or credit system to top up. If you approach a plan limit, the dashboard's usage view shows it, and raising the limit means changing plan.",
     keywords: ["credits", "balance", "top up", "prepaid", "usage limits", "quota"],
     related_url: "/support#billing",
     priority: 65,

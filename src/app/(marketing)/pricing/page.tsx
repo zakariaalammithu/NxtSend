@@ -17,19 +17,33 @@ import { CompareTableHead } from "@/components/marketing/CompareTableHead";
 export const metadata: Metadata = {
   title: { absolute: "NxtSend Pricing – Transparent Plans for LinkedIn Automation" },
   description:
-    "Compare NxtSend plans for solo senders, teams and agencies. Start with a 14-day free trial, pay per outreach seat, add rented avatar profiles, or run clients from an agency workspace.",
+    "Compare NxtSend plans for solo senders, teams and agencies. Flat monthly pricing — Free $0, Starter $49, Growth $149, Agency $299 — with yearly billing at 25% off.",
 };
 
 /* ── Feature comparison table ──────────────────────────────────────────── */
 /* Cell values: "check" = included, "x" = not included, otherwise literal  */
-/* text (e.g. "200/week", "Unlimited", "Not Applicable").                  */
-/* Column order: Outreach seat · Outreach avatar · Agency.                 */
+/* text (e.g. "Unlimited", "Not Applicable").                               */
+/* Column order: Free · Starter · Growth · Agency.                          */
+/*                                                                          */
+/* Honesty (Fix-Bill, BILL-02): every row here is something the product    */
+/* actually does today. Removed rows: rented profiles, profile viewing,     */
+/* connection invitations, messaging requests, free in-mail allowances,    */
+/* endorsements, reactions, video-message steps, LinkedIn search, event/group   */
+/* lists, 1st-degree filtering, region-matched and own IPs, no-password    */
+/* sign-in, person/company exclusion lists, split testing, lead            */
+/* distribution from external search tools, timezone sending and the       */
+/* whole rebranding group (a fully rebranded product is not something      */
+/* we offer today).                                                         */
+/* Qualified rows say so in their note: voice messages are email           */
+/* attachments only; variables and tags apply where stated; warm-up and    */
+/* caps apply to email until a LinkedIn provider exists; translation       */
+/* needs a connected AI provider; analytics covers email outreach.          */
 type CompareCell = "check" | "x" | string;
 
 interface CompareRow {
   name: string;
   note?: string;
-  cells: [CompareCell, CompareCell, CompareCell];
+  cells: [CompareCell, CompareCell, CompareCell, CompareCell];
 }
 
 interface CompareGroup {
@@ -41,165 +55,115 @@ const comparisonGroups: CompareGroup[] = [
   {
     title: "Everyday essentials",
     rows: [
-      { name: "Outreach using rented profiles", cells: ["x", "check", "x"] },
-      { name: "Viewing prospect profiles", cells: ["check", "check", "check"] },
       {
-        name: "Connection invitations",
-        note: "Sending a note with a connection invitation requires a Premium or Sales Navigator licence on the profile",
-        cells: ["200/week", "100/week", "200/week"],
+        name: "Multi-step email sequences",
+        note: "Email steps with delays between them",
+        cells: ["check", "check", "check", "check"],
       },
       {
-        name: "Multi-step message sequences",
-        cells: ["Unlimited", "Unlimited", "Unlimited"],
+        name: "Personalisation variables",
+        note: "Custom variables resolve in email steps",
+        cells: ["check", "check", "check", "check"],
       },
-      { name: "Personalisation variables", cells: ["check", "check", "check"] },
-      {
-        name: "Messaging requests",
-        cells: ["200/week", "150/week", "200/week"],
-      },
-      {
-        name: "Reacting to posts",
-        note: "Beyond a standard like, pick from love, insightful, funny, celebrate and support reactions for each post you engage with",
-        cells: ["check", "check", "check"],
-      },
-      {
-        name: "Free InMails for open profiles",
-        note: "Free InMails can go to open profiles, and the monthly allowance depends on the account — typically between 100 and 800 per month",
-        cells: ["check", "check", "check"],
-      },
-      { name: "Endorsing skills", cells: ["check", "check", "check"] },
       {
         name: "Voice messages",
-        note: "Recorded in the app and delivered as email attachments — in campaigns or from the unified inbox",
-        cells: ["check", "check", "check"],
+        note: "Recorded in the app and delivered as email attachments only",
+        cells: ["check", "check", "check", "check"],
       },
       {
         name: "File attachments",
-        note: "Share files through campaign steps or the unified inbox",
-        cells: ["check", "check", "check"],
-      },
-      {
-        name: "Video messages",
-        note: "Include videos in campaign steps or the unified inbox",
-        cells: ["check", "check", "check"],
+        note: "Share files in email steps and the email inbox",
+        cells: ["check", "check", "check", "check"],
       },
       {
         name: "Analytics & reporting",
-        note: "See workspace-level reporting alongside results for every campaign you run",
-        cells: ["check", "check", "check"],
+        note: "Workspace and campaign reporting for email outreach",
+        cells: ["check", "check", "check", "check"],
       },
     ],
   },
   {
     title: "Campaign starting points",
     rows: [
-      { name: "Standard LinkedIn search", cells: ["check", "check", "check"] },
-      {
-        name: "Sales Navigator search",
-        note: "Running these campaigns requires an active Sales Navigator subscription on LinkedIn for at least one profile linked to your workspace",
-        cells: ["check", "check", "check"],
-      },
-      { name: "People who engaged with a post", cells: ["check", "check", "check"] },
-      { name: "Event participant lists", cells: ["check", "check", "check"] },
-      { name: "Members of LinkedIn groups", cells: ["check", "check", "check"] },
-      { name: "Your own uploaded list", cells: ["check", "check", "check"] },
-      { name: "Filtering for 1st-degree connections", cells: ["check", "check", "check"] },
+      { name: "Your own uploaded list", cells: ["check", "check", "check", "check"] },
     ],
   },
   {
     title: "Protection & account safety",
     rows: [
       {
-        name: "Region-matched IP addresses",
-        note: "Choose IP locations across a wide range of countries, matched to where each profile normally operates",
-        cells: ["check", "check", "check"],
-      },
-      { name: "Use your own IP addresses", cells: ["check", "check", "check"] },
-      { name: "Password-free sign-in", cells: ["check", "check", "check"] },
-      {
         name: "Controls for inbox privacy",
         note: "Limit inbox access to conversations that started through NxtSend campaigns",
-        cells: ["check", "check", "check"],
+        cells: ["check", "check", "check", "check"],
       },
-      { name: "Built-in activity caps", cells: ["check", "check", "check"] },
-      { name: "Gradual account warm-up", cells: ["check", "check", "check"] },
+      {
+        name: "Built-in activity caps",
+        note: "Email sending caps; LinkedIn caps apply only once a LinkedIn provider is connected",
+        cells: ["check", "check", "check", "check"],
+      },
+      {
+        name: "Gradual account warm-up",
+        note: "Warm-up pacing applies to email sending; LinkedIn warm-up applies only once a LinkedIn provider is connected",
+        cells: ["check", "check", "check", "check"],
+      },
     ],
   },
   {
     title: "Tuning campaign performance",
     rows: [
-      { name: "Sending in the prospect's time zone", cells: ["check", "check", "check"] },
-      { name: "Workspace-wide analytics", cells: ["check", "check", "check"] },
-      { name: "A/B split testing", cells: ["check", "check", "check"] },
-      { name: "Tags & labels for organisation", cells: ["check", "check", "check"] },
-      { name: "Person blocklist", cells: ["check", "check", "check"] },
-      { name: "Company blocklist", cells: ["check", "check", "check"] },
-      { name: "Reusable custom variables", cells: ["check", "check", "check"] },
-      { name: "Automatic message translation", cells: ["check", "check", "check"] },
       {
-        name: "Distributing Sales Navigator leads",
-        note: "Distribute leads across profiles connected to your workspace",
-        cells: ["check", "check", "check"],
-      },
-    ],
-  },
-  {
-    title: "White-label branding",
-    rows: [
-      {
-        name: "Your branding on the dashboard",
-        cells: ["x", "Not Applicable", "check"],
+        name: "Workspace-wide analytics",
+        note: "Reporting for email outreach",
+        cells: ["check", "check", "check", "check"],
       },
       {
-        name: "Branded account-connection flow",
-        cells: ["x", "Not Applicable", "check"],
-      },
-      { name: "Central master view", cells: ["x", "Not Applicable", "check"] },
-      {
-        name: "Unbranded login extension",
-        cells: ["x", "Not Applicable", "check"],
+        name: "Tags & labels for organisation",
+        note: "Lead tags",
+        cells: ["check", "check", "check", "check"],
       },
       {
-        name: "Emails sent under your brand",
-        cells: ["x", "Not Applicable", "check"],
+        name: "Reusable custom variables",
+        note: "In email steps",
+        cells: ["check", "check", "check", "check"],
       },
       {
-        name: "Help centre with your branding",
-        cells: ["x", "Not Applicable", "check"],
+        name: "Automatic message translation",
+        note: "Requires a connected AI provider",
+        cells: ["check", "check", "check", "check"],
       },
     ],
   },
   {
     title: "Working as a team",
     rows: [
-      { name: "No cap on team members", cells: ["check", "check", "check"] },
-      { name: "Role & permission controls", cells: ["check", "check", "check"] },
+      { name: "No cap on team members", cells: ["check", "check", "check", "check"] },
+      { name: "Role & permission controls", cells: ["check", "check", "check", "check"] },
     ],
   },
 ];
 
-/* ── FAQ — the same 9 questions as the homepage ─────────────────────────── */
+/* ── FAQ ─────────────────────────────────────────────────────────────────── */
 const faqs = [
   {
     question: "Can I rent LinkedIn profiles for outreach inside NxtSend?",
     answer:
-      "Yes — avatar profiles can be rented without leaving the app. Ordering takes a few clicks, profiles are added directly to your workspace, and you can start planning outreach around them straight away.",
+      "Not today — rented LinkedIn profiles are not something we offer. There is no avatar rental or ordering flow in NxtSend.",
   },
   {
     question:
       "What if I would rather use my own LinkedIn profiles instead of renting?",
     answer:
-      "That works too. Renting is entirely optional — NxtSend is a complete outreach platform on its own, and you can connect as many of your own LinkedIn profiles to a workspace as you need.",
+      "That works. NxtSend is a complete outreach platform on its own, and you can connect your own LinkedIn profiles to a workspace.",
   },
   {
     question: "Is a free trial available?",
     answer:
-      "Yes — every LinkedIn Outreach plan starts with a 14-day free trial.",
+      "No — there is no free trial. You can start on the Free plan instead: it costs nothing and needs no card.",
   },
   {
-    question: "Can rental profiles be tried out at no cost?",
+    question: "Can I try NxtSend for free?",
     answer:
-      "Not at the moment — rented profiles are paid for in advance. To keep the risk low, each rental is covered by a money-back guarantee for the first 48 hours if it is not right for you.",
+      "Yes — the Free plan is free, with no card required. Upgrade to a paid plan whenever you need higher limits.",
   },
   {
     question: "Can existing connections be messaged too?",
@@ -214,17 +178,17 @@ const faqs = [
   {
     question: "Does NxtSend work alongside Sales Navigator?",
     answer:
-      "Yes. You can run campaigns built on Sales Navigator searches inside NxtSend, and leads can be exported and shared with the other profiles linked to your workspace. One active Sales Navigator subscription, on at least one connected profile, is enough for the team to use them.",
+      "Not today — Sales Navigator searches are not something we offer. Audiences come from your own lead lists, imported as a CSV.",
   },
   {
-    question: "What white-label options are available for agencies?",
+    question: "What branding options are available for agencies?",
     answer:
       "A fully white-labelled product is not something we offer today. What agencies can brand today includes selected parts of the experience — the LinkedIn connection flow and client reporting among them — so client-facing surfaces carry your identity where it counts.",
   },
   {
     question: "Are proxies included, or should I supply my own?",
     answer:
-      "Both routes are open: a proxy pool is included at no extra cost, and you are free to connect your own proxies if you prefer.",
+      "Neither — proxies are not something we offer today, and there is no region-matched IP routing in the product.",
   },
 ];
 
@@ -265,7 +229,7 @@ export default function PricingPage() {
             <div className="mt-8 flex flex-wrap items-center justify-center gap-2 sm:gap-4 text-13 text-black-400">
               <div className="flex items-center gap-1.5 rounded-full border border-black-700/80 bg-black-800/60 px-3.5 py-1.5 backdrop-blur-sm">
                 <Check className="h-3.5 w-3.5 text-purple-400" />
-                <span>Free 14-day trial</span>
+                <span>Free plan included</span>
               </div>
               <div className="flex items-center gap-1.5 rounded-full border border-black-700/80 bg-black-800/60 px-3.5 py-1.5 backdrop-blur-sm">
                 <Check className="h-3.5 w-3.5 text-purple-400" />
@@ -300,7 +264,7 @@ export default function PricingPage() {
                   <Fragment key={group.title}>
                     <tr className="bg-black-900/90">
                       <td
-                        colSpan={4}
+                        colSpan={5}
                         className="px-5 py-4 text-15 font-bold text-white sm:px-6"
                       >
                         {group.title}

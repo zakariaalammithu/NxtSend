@@ -141,6 +141,24 @@ export default function LoginForm({
       // now that they are signed in (best-effort, never blocks login).
       await recordPendingReferral();
 
+      // AUTH-02 canonical hook: record the password sign-in as a
+      // `login` event. The browser must never write login_events
+      // directly (no client RLS policies), so this POSTs to
+      // /api/workspaces/session-events, which verifies the session
+      // and calls recordLoginEvent() with the service-role client.
+      // Best-effort and non-blocking; the 10-minute server dedupe
+      // means the dashboard layout's own fire for the same sign-in
+      // records exactly one row.
+      try {
+        await fetch("/api/workspaces/session-events", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ event: "login" }),
+        });
+      } catch {
+        // Recording a sign-in must not break the sign-in itself.
+      }
+
       router.push(target);
       router.refresh();
     } catch {

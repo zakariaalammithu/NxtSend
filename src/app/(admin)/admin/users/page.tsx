@@ -48,10 +48,39 @@ export default function AdminUsersPage() {
   const [roleModalOpen, setRoleModalOpen] = React.useState(false);
   const [targetUser, setTargetUser] = React.useState<AdminUser | null>(null);
   const [selectedNewRole, setSelectedNewRole] = React.useState<UserRole>("user");
+  const [isChangingRole, setIsChangingRole] = React.useState(false);
 
-  // Profile modal state
+  // Delete modal state
+  const [deleteModalOpen, setDeleteModalOpen] = React.useState(false);
+  const [deleteTarget, setDeleteTarget] = React.useState<AdminUser | null>(null);
+  const [isDeleting, setIsDeleting] = React.useState(false);
+
+  // Profile modal state (+ per-user activity timeline, ADM-06)
   const [profileModalOpen, setProfileModalOpen] = React.useState(false);
   const [viewingUser, setViewingUser] = React.useState<AdminUser | null>(null);
+  const [timeline, setTimeline] = React.useState<
+    { kind: string; id: string; at: string; label: string; detail: string }[]
+  >([]);
+  const [timelineLoading, setTimelineLoading] = React.useState(false);
+  const [timelineError, setTimelineError] = React.useState<string | null>(null);
+
+  const loadTimeline = async (userId: string) => {
+    setTimelineLoading(true);
+    setTimelineError(null);
+    try {
+      const res = await fetch(`/api/admin/sessions?userId=${encodeURIComponent(userId)}`);
+      const body = (await res.json().catch(() => ({}))) as {
+        timeline?: { kind: string; id: string; at: string; label: string; detail: string }[];
+        error?: string;
+      };
+      if (!res.ok) throw new Error(body.error ?? `Failed to load timeline (${res.status})`);
+      setTimeline(body.timeline ?? []);
+    } catch (err) {
+      setTimelineError(err instanceof Error ? err.message : "Failed to load the timeline.");
+    } finally {
+      setTimelineLoading(false);
+    }
+  };
 
   const filteredUsers = users.filter((u) => {
     const matchesSearch =
@@ -67,18 +96,51 @@ export default function AdminUsersPage() {
     setRoleModalOpen(true);
   };
 
-  // NOTE: role changes are still local-state only (both modes). The
-  // server-enforced reference mutation is suspend/activate below; role
-  // changes should follow the same API-route pattern before they are
-  // relied on in production (see STAGE2B_REPORT.md).
-  const handleConfirmRoleChange = () => {
+  // Role change — server-enforced via POST /api/admin/users/role
+  // (ADM-01): promoting to admin/super_admin needs a super_admin
+  // caller, self-changes are blocked, every change is audited.
+  const handleConfirmRoleChange = async () => {
     if (!targetUser) return;
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === targetUser.id ? { ...u, role: selectedNewRole } : u
-      )
-    );
-    setRoleModalOpen(false);
+    setActionError(null);
+    setIsChangingRole(true);
+    try {
+      const res = await fetch("/api/admin/users/role", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: targetUser.id, role: selectedNewRole }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        user?: AdminUser;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(body.error ?? `Role change failed (${res.status})`);
+      if (body.user) {
+        setUsers((prev) => prev.map((u) => (u.id === body.user!.id ? { ...u, role: body.user!.role } : u)));
+      }
+      setRoleModalOpen(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to change the role.");
+    } finally {
+      setIsChangingRole(false);
+    }
+  };
+
+  // Admin-initiated password-reset email (AUTH-02). The admin never
+  // sees or sets the password; delivery depends on Supabase SMTP.
+  const handleResetPassword = async (user: AdminUser) => {
+    if (!window.confirm(`Send a password-reset email to ${user.email}?`)) return;
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/admin/users/${user.id}/reset-password`, {
+        method: "POST",
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(body.error ?? `Reset failed (${res.status})`);
+      setActionError(null);
+      window.alert(`Password-reset email sent to ${user.email}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to send the reset email.");
+    }
   };
 
   // Suspend / activate — the reference admin mutation. In Supabase mode it
@@ -98,8 +160,43 @@ export default function AdminUsersPage() {
     }
   };
 
-  const handleDeleteUser = (id: string) => {
-    setUsers((prev) => prev.filter((u) => u.id !== id));
+  // Delete — server-enforced via DELETE /api/admin/users/:id (ADM-01).
+  // Deletion is BLOCKED while the user owns workspaces (409): transfer
+  // ownership first (Admin → Workspaces), then delete.
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setActionError(null);
+    setIsDeleting(true);
+    try {
+      const res = await fetch(`/api/admin/users/${deleteTarget.id}`, {
+        method: "DELETE",
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        ownedWorkspaces?: { id: string; name: string }[];
+      };
+      if (!res.ok) {
+        const owned = body.ownedWorkspaces
+          ?.map((w) => w.name)
+          .join(", ");
+        throw new Error(
+          body.error ??
+            `Delete failed (${res.status})` + (owned ? ` Owns: ${owned}.` : "")
+        );
+      }
+      setUsers((prev) => prev.filter((u) => u.id !== deleteTarget.id));
+      setDeleteModalOpen(false);
+      setDeleteTarget(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to delete the user.");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDeleteUser = (user: AdminUser) => {
+    setDeleteTarget(user);
+    setDeleteModalOpen(true);
   };
 
   return (
@@ -123,10 +220,17 @@ export default function AdminUsersPage() {
           </p>
         ) : (
           <p className="mt-1 text-12 text-black-400">
-            Suspend/activate is enforced server-side. Role changes and user
-            deletion are not yet wired to the server (see project report).
+            Suspend/activate, role changes, password resets and deletion are
+            enforced server-side and written to the audit log.{" "}
+            <a href="/admin/workspaces" className="text-purple-400 hover:text-purple-300 underline">
+              Manage workspaces →
+            </a>
           </p>
         )}
+        <p className="mt-1 text-12 text-black-500">
+          Plan tier = the plan of the user&apos;s earliest-owned workspace
+          (ordered by workspace creation date).
+        </p>
       </div>
 
       {(loadError || actionError) && (
@@ -255,11 +359,22 @@ export default function AdminUsersPage() {
                           type="button"
                           onClick={() => {
                             setViewingUser(u);
+                            setTimeline([]);
                             setProfileModalOpen(true);
+                            void loadTimeline(u.id);
                           }}
                           className="rounded-lg bg-black-800 hover:bg-black-700 px-2.5 py-1 text-11 text-black-300 hover:text-white"
                         >
                           View Profile
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleResetPassword(u)}
+                          className="rounded-lg bg-black-800 hover:bg-black-700 px-2.5 py-1 text-11 text-black-300 hover:text-white"
+                          title="Send a password-reset email"
+                        >
+                          Reset Password
                         </button>
 
                         <button
@@ -276,7 +391,7 @@ export default function AdminUsersPage() {
 
                         <button
                           type="button"
-                          onClick={() => handleDeleteUser(u.id)}
+                          onClick={() => handleDeleteUser(u)}
                           className="h-7 w-7 flex items-center justify-center rounded-lg text-rose-400 hover:bg-rose-950/30"
                           title="Delete User"
                         >
@@ -329,10 +444,11 @@ export default function AdminUsersPage() {
             </button>
             <button
               type="button"
-              onClick={handleConfirmRoleChange}
-              className="rounded-xl bg-rose-600 hover:bg-rose-500 px-5 py-2 text-13 font-semibold text-white shadow-glow-orange"
+              onClick={() => void handleConfirmRoleChange()}
+              disabled={isChangingRole}
+              className="rounded-xl bg-rose-600 hover:bg-rose-500 px-5 py-2 text-13 font-semibold text-white shadow-glow-orange disabled:opacity-50"
             >
-              Confirm Role Change
+              {isChangingRole ? "Changing…" : "Confirm Role Change"}
             </button>
           </div>
         </div>
@@ -383,6 +499,31 @@ export default function AdminUsersPage() {
               </div>
             </div>
 
+            <div className="pt-3 border-t border-black-700">
+              <h5 className="font-semibold text-white text-13 mb-2">Activity timeline</h5>
+              {timelineLoading ? (
+                <p className="text-12 text-black-400">Loading timeline…</p>
+              ) : timelineError ? (
+                <p className="text-12 text-rose-400">{timelineError}</p>
+              ) : timeline.length === 0 ? (
+                <p className="text-12 text-black-400">
+                  No sign-ins, suspensions or workspace actions recorded for this user yet.
+                </p>
+              ) : (
+                <ul className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {timeline.map((t) => (
+                    <li key={t.id} className="rounded-lg bg-black-800/80 border border-black-700 px-3 py-2">
+                      <p className="text-12 font-semibold text-white">{t.label}</p>
+                      <p className="text-11 text-black-400">
+                        {new Date(t.at).toLocaleString()}
+                        {t.detail ? ` · ${t.detail}` : ""}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
             <div className="flex justify-end pt-3 border-t border-black-700">
               <button
                 type="button"
@@ -394,6 +535,49 @@ export default function AdminUsersPage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* CONFIRM DELETE MODAL */}
+      <Modal
+        isOpen={deleteModalOpen}
+        onClose={() => setDeleteModalOpen(false)}
+        title="Delete User"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 rounded-xl border border-rose-500/30 bg-rose-950/20 p-4 text-rose-200">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-rose-400 mt-0.5" />
+            <div className="text-13 space-y-1">
+              <p className="font-semibold text-white">Delete this account?</p>
+              <p className="leading-relaxed">
+                This permanently deletes{" "}
+                <strong className="text-white">
+                  {deleteTarget?.name} ({deleteTarget?.email})
+                </strong>{" "}
+                and their auth account. Deletion is blocked while they own
+                any workspace — transfer ownership first (Admin →
+                Workspaces), then delete.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-3 pt-3 border-t border-black-700">
+            <button
+              type="button"
+              onClick={() => setDeleteModalOpen(false)}
+              className="rounded-xl bg-black-800 hover:bg-black-700 px-4 py-2 text-13 font-medium text-white"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConfirmDelete()}
+              disabled={isDeleting}
+              className="rounded-xl bg-rose-600 hover:bg-rose-500 px-5 py-2 text-13 font-semibold text-white disabled:opacity-50"
+            >
+              {isDeleting ? "Deleting…" : "Delete User"}
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

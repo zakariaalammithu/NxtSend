@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createServerClient } from "@/lib/supabase/server";
-import { ensureDefaultWorkspace } from "@/lib/auth/workspace";
+import {
+  createServerClient,
+  createAdminClient,
+} from "@/lib/supabase/server";
+import {
+  ensureDefaultWorkspace,
+  recordLoginEvent,
+} from "@/lib/auth/workspace";
 import {
   mapProviderOAuthError,
   sanitizeRedirectTarget,
@@ -100,6 +106,23 @@ export async function GET(request: NextRequest) {
     user.id,
     (user.user_metadata?.full_name as string) ?? null
   );
+
+  // AUTH-02 canonical hook: record the OAuth sign-in as a `login`
+  // event (service-role client; best-effort inside recordLoginEvent —
+  // a failed write is logged, never thrown, so recording never
+  // breaks the sign-in). The dashboard layout also fires
+  // /api/workspaces/session-events for the same sign-in, but that
+  // endpoint dedupes within 10 minutes, so exactly one row results.
+  const admin = createAdminClient();
+  if (admin) {
+    const forwarded = request.headers.get("x-forwarded-for");
+    await recordLoginEvent(admin, {
+      userId: user.id,
+      event: "login",
+      ip: forwarded ? forwarded.split(",")[0].trim() : null,
+      userAgent: request.headers.get("user-agent"),
+    });
+  }
 
   return NextResponse.redirect(new URL(target, origin));
 }

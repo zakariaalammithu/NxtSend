@@ -15,6 +15,7 @@ import {
 import { resolveWorkspaceId } from "@/lib/data";
 import { describeLinkedInProvider } from "@/lib/linkedin/state";
 import { validatePasswordChange } from "@/lib/user-settings/core";
+import { useToast } from "@/components/ui/Toast";
 
 interface Member {
   id: string;
@@ -25,6 +26,8 @@ interface Member {
 }
 
 export default function SettingsPage() {
+  // UI-26: success/error toasts on every save + the invite flow.
+  const { toast } = useToast();
   const settingsRepo = React.useMemo(() => getUserSettingsRepository(), []);
   const safetyRepo = React.useMemo(() => getSafetySettingsRepository(), []);
   const isDemo = settingsRepo.mode === "demo";
@@ -76,6 +79,8 @@ export default function SettingsPage() {
   const [endDraft, setEndDraft] = React.useState("18:00");
   const [daysDraft, setDaysDraft] = React.useState<number[]>([1, 2, 3, 4, 5]);
   const [rampUpDraft, setRampUpDraft] = React.useState(true);
+  // WF-16: the timezone the working-hours window is read in.
+  const [timezoneDraft, setTimezoneDraft] = React.useState("UTC");
   const [safetySaved, setSafetySaved] = React.useState(false);
   const [safetySaveError, setSafetySaveError] = React.useState<string | null>(null);
   const [isSavingSafety, setIsSavingSafety] = React.useState(false);
@@ -86,6 +91,7 @@ export default function SettingsPage() {
     setEndDraft(s.working_hours_end);
     setDaysDraft(s.working_days);
     setRampUpDraft(s.ramp_up_enabled);
+    setTimezoneDraft(s.timezone ?? "UTC");
   };
 
   React.useEffect(() => {
@@ -133,38 +139,113 @@ export default function SettingsPage() {
     };
   }, [settingsRepo, safetyRepo]);
 
-  // Team Members
-  const [members, setMembers] = React.useState<Member[]>([
-    {
-      id: "mem_1",
-      name: "Alex Vance",
-      email: "alex@nxtsend.com",
-      role: "owner",
-      avatar: "AV",
-    },
-    {
-      id: "mem_2",
-      name: "Sarah Jenkins",
-      email: "sarah.j@stripe.com",
-      role: "admin",
-      avatar: "SJ",
-    },
-    {
-      id: "mem_3",
-      name: "David Zhao",
-      email: "david.zhao@datadoghq.com",
-      role: "member",
-      avatar: "DZ",
-    },
-  ]);
+  // Open on the tab requested by ?tab= (the sidebar's "+ New
+  // Workspace" links to ?tab=team, where the create form lives).
+  React.useEffect(() => {
+    try {
+      const tab = new URLSearchParams(window.location.search).get("tab");
+      if (tab === "team" || tab === "danger" || tab === "profile" || tab === "password" || tab === "notifications" || tab === "safe") {
+        setActiveTab(tab);
+      }
+    } catch {
+      /* ignore malformed query strings */
+    }
+  }, []);
+
+  // Team Members — real data (RBAC-04/05/06). Loaded from
+  // GET /api/workspaces/[id]/members once the workspace resolves;
+  // in demo mode there is no server, so the tab says so instead of
+  // showing invented members.
+  const [members, setMembers] = React.useState<Member[]>([]);
+  const [myRole, setMyRole] = React.useState<"owner" | "admin" | "member">("member");
+  const [membersLoading, setMembersLoading] = React.useState(false);
+  const [membersError, setMembersError] = React.useState<string | null>(null);
+  const [pendingInvites, setPendingInvites] = React.useState<
+    { id: string; email: string; role: "admin" | "member"; expires_at: string }[]
+  >([]);
+  const [inviteLink, setInviteLink] = React.useState<string | null>(null);
+
+  // Workspaces (RBAC-05) — the create form lives on this tab.
+  const [myWorkspaces, setMyWorkspaces] = React.useState<
+    { id: string; name: string; plan: string; role: string }[]
+  >([]);
+  const [newWorkspaceName, setNewWorkspaceName] = React.useState("");
+  const [workspaceCreateError, setWorkspaceCreateError] = React.useState<string | null>(null);
+  const [workspaceCreated, setWorkspaceCreated] = React.useState(false);
+  const [isCreatingWorkspace, setIsCreatingWorkspace] = React.useState(false);
+
+  // Ownership transfer (RBAC-06) — owner only.
+  const [transferTarget, setTransferTarget] = React.useState("");
+  const [transferConfirmOpen, setTransferConfirmOpen] = React.useState(false);
+  const [transferError, setTransferError] = React.useState<string | null>(null);
+
+  const loadTeam = React.useCallback(async (wsId: string) => {
+    setMembersLoading(true);
+    setMembersError(null);
+    try {
+      const res = await fetch(`/api/workspaces/${wsId}/members`, { cache: "no-store" });
+      const body = (await res.json().catch(() => ({}))) as {
+        members?: { user_id: string; email: string; full_name: string | null; role: "owner" | "admin" | "member"; joined_at: string }[];
+        pendingInvites?: { id: string; email: string; role: "admin" | "member"; expires_at: string }[];
+        myRole?: "owner" | "admin" | "member";
+        error?: string;
+      };
+      if (!res.ok) throw new Error(body.error ?? `Failed to load members (${res.status})`);
+      setMembers(
+        (body.members ?? []).map((m) => ({
+          id: m.user_id,
+          name: m.full_name ?? m.email.split("@")[0] ?? "User",
+          email: m.email,
+          role: m.role,
+          avatar: (m.full_name ?? m.email)
+            .split(" ")
+            .map((p) => p[0])
+            .join("")
+            .slice(0, 2)
+            .toUpperCase(),
+        }))
+      );
+      setPendingInvites(body.pendingInvites ?? []);
+      setMyRole(body.myRole ?? "member");
+    } catch (err) {
+      setMembersError(err instanceof Error ? err.message : "Failed to load members.");
+    } finally {
+      setMembersLoading(false);
+    }
+  }, []);
+
+  const loadMyWorkspaces = React.useCallback(async () => {
+    try {
+      const res = await fetch("/api/workspaces", { cache: "no-store" });
+      if (!res.ok) return;
+      const body = (await res.json()) as {
+        workspaces?: { id: string; name: string; plan: string; role: string }[];
+      };
+      setMyWorkspaces(body.workspaces ?? []);
+    } catch {
+      /* workspaces list is best-effort chrome on this tab */
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!workspaceId || isDemo) return;
+    void loadTeam(workspaceId);
+    void loadMyWorkspaces();
+  }, [workspaceId, isDemo, loadTeam, loadMyWorkspaces]);
 
   // Invite Modal
   const [inviteModalOpen, setInviteModalOpen] = React.useState(false);
   const [inviteEmail, setInviteEmail] = React.useState("");
   const [inviteRole, setInviteRole] = React.useState<"admin" | "member">("member");
+  const [inviteError, setInviteError] = React.useState<string | null>(null);
+  const [isInviting, setIsInviting] = React.useState(false);
 
   // Danger Modal
   const [deleteModalOpen, setDeleteModalOpen] = React.useState(false);
+  const [deleteConfirmName, setDeleteConfirmName] = React.useState("");
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const [isDeletingWorkspace, setIsDeletingWorkspace] = React.useState(false);
+  const [workspaceDeleted, setWorkspaceDeleted] = React.useState(false);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,11 +259,13 @@ export default function SettingsPage() {
       });
       setSettingsData(data);
       setProfileSaved(true);
+      toast("Profile saved.", "success");
       setTimeout(() => setProfileSaved(false), 2500);
     } catch (err) {
-      setProfileError(
-        err instanceof Error ? err.message : "Failed to save your profile."
-      );
+      const message =
+        err instanceof Error ? err.message : "Failed to save your profile.";
+      setProfileError(message);
+      toast(message, "error");
     } finally {
       setIsSavingProfile(false);
     }
@@ -226,11 +309,13 @@ export default function SettingsPage() {
       });
       setSettingsData(data);
       setPrefsSaved(true);
+      toast("Notification preferences saved.", "success");
       setTimeout(() => setPrefsSaved(false), 2500);
     } catch (err) {
-      setPrefsError(
-        err instanceof Error ? err.message : "Failed to save preferences."
-      );
+      const message =
+        err instanceof Error ? err.message : "Failed to save preferences.";
+      setPrefsError(message);
+      toast(message, "error");
     } finally {
       setIsSavingPrefs(false);
     }
@@ -239,6 +324,7 @@ export default function SettingsPage() {
   const handleSaveSafety = async () => {
     if (!workspaceId) {
       setSafetySaveError("No workspace loaded yet — please try again.");
+      toast("No workspace loaded yet — please try again.", "error");
       return;
     }
     setSafetySaveError(null);
@@ -251,14 +337,17 @@ export default function SettingsPage() {
         working_hours_end: endDraft,
         working_days: daysDraft,
         ramp_up_enabled: rampUpDraft,
+        timezone: timezoneDraft,
       });
       applySafety(saved);
       setSafetySaved(true);
+      toast("Safe-sending limits saved.", "success");
       setTimeout(() => setSafetySaved(false), 2500);
     } catch (err) {
-      setSafetySaveError(
-        err instanceof Error ? err.message : "Failed to save safe-sending limits."
-      );
+      const message =
+        err instanceof Error ? err.message : "Failed to save safe-sending limits.";
+      setSafetySaveError(message);
+      toast(message, "error");
     } finally {
       setIsSavingSafety(false);
     }
@@ -272,26 +361,159 @@ export default function SettingsPage() {
     );
   };
 
-  const handleInviteSubmit = (e: React.FormEvent) => {
+  const handleInviteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteEmail) return;
-
-    const newMem: Member = {
-      id: `mem_${Date.now()}`,
-      name: inviteEmail.split("@")[0],
-      email: inviteEmail,
-      role: inviteRole,
-      avatar: inviteEmail.slice(0, 2).toUpperCase(),
-    };
-
-    setMembers([...members, newMem]);
-    setInviteEmail("");
-    setInviteModalOpen(false);
+    if (!inviteEmail || !workspaceId) return;
+    setInviteError(null);
+    setInviteLink(null);
+    setIsInviting(true);
+    try {
+      const res = await fetch("/api/workspaces/invites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceId, email: inviteEmail, role: inviteRole }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        acceptUrl?: string;
+      };
+      if (!res.ok) throw new Error(body.error ?? `Invite failed (${res.status})`);
+      // No invite-mail sender exists yet: the inviter shares the
+      // accept link (shown below with a copy button).
+      setInviteLink(body.acceptUrl ?? null);
+      setInviteEmail("");
+      toast(
+        `Invite link created for ${inviteEmail} — share it with them to join the workspace.`,
+        "success"
+      );
+      await loadTeam(workspaceId);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to send the invite.";
+      setInviteError(message);
+      toast(message, "error");
+    } finally {
+      setIsInviting(false);
+    }
   };
 
-  const handleRemoveMember = (id: string) => {
-    setMembers(members.filter((m) => m.id !== id));
+  const handleRevokeInvite = async (inviteId: string) => {
+    if (!window.confirm("Revoke this invite? The link will stop working.")) return;
+    try {
+      const res = await fetch(`/api/workspaces/invites/${inviteId}`, { method: "DELETE" });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? `Revoke failed (${res.status})`);
+      }
+      if (workspaceId) await loadTeam(workspaceId);
+    } catch (err) {
+      setMembersError(err instanceof Error ? err.message : "Failed to revoke the invite.");
+    }
   };
+
+  const handleRoleChange = async (userId: string, role: "admin" | "member") => {
+    if (!workspaceId) return;
+    setMembersError(null);
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}/members`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, role }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(body.error ?? `Role change failed (${res.status})`);
+      await loadTeam(workspaceId);
+    } catch (err) {
+      setMembersError(err instanceof Error ? err.message : "Failed to change the role.");
+    }
+  };
+
+  const handleRemoveMember = async (id: string) => {
+    if (!workspaceId) return;
+    const member = members.find((m) => m.id === id);
+    if (!window.confirm(`Remove ${member?.name ?? member?.email ?? "this member"} from the workspace? They will lose access immediately.`)) return;
+    setMembersError(null);
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}/members`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId: id }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(body.error ?? `Remove failed (${res.status})`);
+      await loadTeam(workspaceId);
+    } catch (err) {
+      setMembersError(err instanceof Error ? err.message : "Failed to remove the member.");
+    }
+  };
+
+  const handleCreateWorkspace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newWorkspaceName.trim()) return;
+    setWorkspaceCreateError(null);
+    setWorkspaceCreated(false);
+    setIsCreatingWorkspace(true);
+    try {
+      const res = await fetch("/api/workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newWorkspaceName.trim() }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(body.error ?? `Create failed (${res.status})`);
+      setNewWorkspaceName("");
+      setWorkspaceCreated(true);
+      await loadMyWorkspaces();
+    } catch (err) {
+      setWorkspaceCreateError(err instanceof Error ? err.message : "Failed to create the workspace.");
+    } finally {
+      setIsCreatingWorkspace(false);
+    }
+  };
+
+  const handleTransferOwnership = async () => {
+    if (!workspaceId || !transferTarget) return;
+    setTransferError(null);
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}/transfer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newOwnerId: transferTarget, confirm: true }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(body.error ?? `Transfer failed (${res.status})`);
+      setTransferConfirmOpen(false);
+      setTransferTarget("");
+      await loadTeam(workspaceId);
+    } catch (err) {
+      setTransferError(err instanceof Error ? err.message : "Failed to transfer ownership.");
+    }
+  };
+
+  const handleDeleteWorkspace = async () => {
+    if (!workspaceId) return;
+    setDeleteError(null);
+    setIsDeletingWorkspace(true);
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}`, { method: "DELETE" });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(body.error ?? `Delete failed (${res.status})`);
+      try {
+        window.localStorage.removeItem("nxtsend:active_workspace_id");
+      } catch {
+        /* ignore */
+      }
+      setDeleteModalOpen(false);
+      setWorkspaceDeleted(true);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Failed to delete the workspace.");
+    } finally {
+      setIsDeletingWorkspace(false);
+    }
+  };
+
+  const currentWorkspaceName =
+    myWorkspaces.find((w) => w.id === workspaceId)?.name ?? "this workspace";
 
   return (
     <div className="space-y-7 pb-14 max-w-4xl">
@@ -746,6 +968,67 @@ export default function SettingsPage() {
                   </div>
                 </div>
 
+                <div className="py-4 flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-14 font-medium text-white">Working-hours timezone</p>
+                    <p className="text-12 text-black-400">
+                      The working-hours window above is read in this timezone
+                      — email steps use the same window. Defaults to UTC.
+                    </p>
+                  </div>
+                  <select
+                    value={timezoneDraft}
+                    onChange={(e) => setTimezoneDraft(e.target.value)}
+                    className="input-field w-56 py-2 text-13 shrink-0"
+                    aria-label="Working-hours timezone"
+                  >
+                    {[
+                      "UTC",
+                      "America/New_York",
+                      "America/Chicago",
+                      "America/Denver",
+                      "America/Los_Angeles",
+                      "Europe/London",
+                      "Europe/Paris",
+                      "Europe/Berlin",
+                      "Asia/Dubai",
+                      "Asia/Kolkata",
+                      "Asia/Dhaka",
+                      "Asia/Singapore",
+                      "Asia/Tokyo",
+                      "Australia/Sydney",
+                      "Pacific/Auckland",
+                    ]
+                      .concat(
+                        timezoneDraft &&
+                          ![
+                            "UTC",
+                            "America/New_York",
+                            "America/Chicago",
+                            "America/Denver",
+                            "America/Los_Angeles",
+                            "Europe/London",
+                            "Europe/Paris",
+                            "Europe/Berlin",
+                            "Asia/Dubai",
+                            "Asia/Kolkata",
+                            "Asia/Dhaka",
+                            "Asia/Singapore",
+                            "Asia/Tokyo",
+                            "Australia/Sydney",
+                            "Pacific/Auckland",
+                          ].includes(timezoneDraft)
+                          ? [timezoneDraft]
+                          : []
+                      )
+                      .map((tz) => (
+                        <option key={tz} value={tz}>
+                          {tz === "UTC" ? "UTC" : tz.replace("_", " ")}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
                 <div className="py-4">
                   <p className="text-14 font-medium text-white">Working days</p>
                   <p className="text-12 text-black-400">
@@ -832,113 +1115,354 @@ export default function SettingsPage() {
 
       {/* TAB 4: Team */}
       {activeTab === "team" && (
-        <div className="glass-card p-6 sm:p-8 space-y-6">
-          <div className="flex items-center justify-between">
+        <div className="space-y-6">
+          {/* Workspaces (RBAC-05): create + switch list */}
+          <div className="glass-card p-6 sm:p-8 space-y-4">
             <div>
-              <h3 className="text-16 font-semibold text-white">
-                Workspace Members
-              </h3>
+              <h3 className="text-16 font-semibold text-white">Your Workspaces</h3>
               <p className="text-13 text-black-300 mt-0.5">
-                Invite teammates to collaborate on sequences and leads.
+                Create a workspace, or switch between the ones you belong to
+                from the sidebar. The first workspace you joined is the
+                default.
               </p>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setInviteModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 px-4 py-2 text-13 font-semibold text-white shadow-glow-purple transition-all"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Invite Teammate</span>
-            </button>
-          </div>
-
-          <div className="divide-y divide-black-700/60 pt-2">
-            {members.map((m) => (
-              <div
-                key={m.id}
-                className="py-3.5 flex items-center justify-between gap-4"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-purple-600/20 text-purple-300 text-12 font-bold border border-purple-500/30">
-                    {m.avatar}
-                  </div>
-                  <div>
-                    <p className="text-14 font-semibold text-white">{m.name}</p>
-                    <p className="text-12 text-black-400">{m.email}</p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <Badge variant={m.role === "owner" ? "purple" : "blue"}>
-                    {m.role.toUpperCase()}
-                  </Badge>
-
-                  {m.role !== "owner" && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveMember(m.id)}
-                      className="h-8 w-8 flex items-center justify-center rounded-lg text-rose-400 hover:bg-rose-950/30"
-                      title="Remove member"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+            {isDemo ? (
+              <p className="text-13 text-black-400">
+                Demo mode: workspaces are not stored anywhere. Connect
+                Supabase to create and switch real workspaces.
+              </p>
+            ) : (
+              <>
+                <div className="divide-y divide-black-700/60">
+                  {myWorkspaces.map((w) => (
+                    <div key={w.id} className="py-2.5 flex items-center justify-between gap-4">
+                      <div>
+                        <p className="text-14 font-semibold text-white">{w.name}</p>
+                        <p className="text-12 text-black-400">
+                          {w.plan} · your role: {w.role}
+                          {w.id === workspaceId ? " · current" : ""}
+                        </p>
+                      </div>
+                      {w.id !== workspaceId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            try {
+                              window.localStorage.setItem("nxtsend:active_workspace_id", w.id);
+                            } catch {
+                              /* ignore */
+                            }
+                            window.location.reload();
+                          }}
+                          className="rounded-lg bg-black-800 hover:bg-black-700 px-3 py-1.5 text-12 font-medium text-white"
+                        >
+                          Switch
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {myWorkspaces.length === 0 && (
+                    <p className="py-2 text-13 text-black-400">No workspaces yet.</p>
                   )}
                 </div>
-              </div>
-            ))}
+                <form onSubmit={handleCreateWorkspace} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newWorkspaceName}
+                    onChange={(e) => setNewWorkspaceName(e.target.value)}
+                    placeholder="New workspace name"
+                    maxLength={80}
+                    className="input-field py-2 text-13 flex-1"
+                    aria-label="New workspace name"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isCreatingWorkspace || !newWorkspaceName.trim()}
+                    className="rounded-xl bg-purple-600 hover:bg-purple-500 px-4 py-2 text-13 font-semibold text-white disabled:opacity-50 inline-flex items-center gap-2"
+                  >
+                    {isCreatingWorkspace && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Create Workspace
+                  </button>
+                </form>
+                {workspaceCreated && (
+                  <p className="text-13 text-emerald-400 font-medium flex items-center gap-1.5">
+                    <Check className="h-4 w-4" /> Workspace created.
+                  </p>
+                )}
+                {workspaceCreateError && (
+                  <p className="text-13 text-rose-400">{workspaceCreateError}</p>
+                )}
+              </>
+            )}
           </div>
 
-          {/* INVITE MODAL */}
-          <Modal
-            isOpen={inviteModalOpen}
-            onClose={() => setInviteModalOpen(false)}
-            title="Invite Teammate"
-          >
-            <form onSubmit={handleInviteSubmit} className="space-y-4">
+          <div className="glass-card p-6 sm:p-8 space-y-6">
+            <div className="flex items-center justify-between">
               <div>
-                <label className="block text-12 text-black-300 mb-1">
-                  Teammate Work Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="colleague@company.com"
-                  className="input-field py-2 text-13"
-                />
+                <h3 className="text-16 font-semibold text-white">
+                  Workspace Members
+                </h3>
+                <p className="text-13 text-black-300 mt-0.5">
+                  Invite teammates to collaborate on sequences and leads.
+                </p>
               </div>
 
-              <div>
-                <label className="block text-12 text-black-300 mb-1">Role</label>
-                <select
-                  value={inviteRole}
-                  onChange={(e) => setInviteRole(e.target.value as "admin" | "member")}
-                  className="w-full rounded-xl border border-black-600 bg-black-800 px-4 py-2.5 text-13 text-white focus:outline-none focus:border-purple-500"
-                >
-                  <option value="member">Member (Can create & manage sequences)</option>
-                  <option value="admin">Admin (Can manage billing & integrations)</option>
-                </select>
-              </div>
+              <button
+                type="button"
+                onClick={() => setInviteModalOpen(true)}
+                disabled={isDemo || !workspaceId || (myRole !== "owner" && myRole !== "admin")}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 px-4 py-2 text-13 font-semibold text-white shadow-glow-purple transition-all disabled:opacity-50"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Invite Teammate</span>
+              </button>
+            </div>
 
-              <div className="flex justify-end gap-3 pt-3 border-t border-black-700">
-                <button
-                  type="button"
-                  onClick={() => setInviteModalOpen(false)}
-                  className="rounded-xl bg-black-800 hover:bg-black-700 px-4 py-2 text-13 font-medium text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-purple-600 hover:bg-purple-500 px-5 py-2 text-13 font-semibold text-white shadow-glow-purple"
-                >
-                  Send Invitation
-                </button>
+            {isDemo ? (
+              <p className="text-13 text-black-400">
+                Demo mode: team management needs a live Supabase connection.
+                No members are stored or shown here.
+              </p>
+            ) : membersLoading ? (
+              <p className="text-13 text-black-400">Loading members…</p>
+            ) : (
+              <>
+                {membersError && (
+                  <p className="text-13 text-rose-400">{membersError}</p>
+                )}
+                <div className="divide-y divide-black-700/60 pt-2">
+                  {members.map((m) => (
+                    <div
+                      key={m.id}
+                      className="py-3.5 flex items-center justify-between gap-4"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-full bg-purple-600/20 text-purple-300 text-12 font-bold border border-purple-500/30">
+                          {m.avatar}
+                        </div>
+                        <div>
+                          <p className="text-14 font-semibold text-white">{m.name}</p>
+                          <p className="text-12 text-black-400">{m.email}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        {myRole === "owner" && m.role !== "owner" ? (
+                          <select
+                            value={m.role}
+                            onChange={(e) => void handleRoleChange(m.id, e.target.value as "admin" | "member")}
+                            className="rounded-lg border border-black-700 bg-black-800 px-2 py-1 text-12 font-semibold text-white focus:outline-none focus:border-purple-500 cursor-pointer"
+                            aria-label={`Role for ${m.email}`}
+                          >
+                            <option value="member">MEMBER</option>
+                            <option value="admin">ADMIN</option>
+                          </select>
+                        ) : (
+                          <Badge variant={m.role === "owner" ? "purple" : "blue"}>
+                            {m.role.toUpperCase()}
+                          </Badge>
+                        )}
+
+                        {myRole === "owner" && m.role !== "owner" && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveMember(m.id)}
+                            className="h-8 w-8 flex items-center justify-center rounded-lg text-rose-400 hover:bg-rose-950/30"
+                            title="Remove member"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {members.length === 0 && (
+                    <p className="py-3 text-13 text-black-400">No members yet.</p>
+                  )}
+                </div>
+
+                {pendingInvites.length > 0 && (
+                  <div className="pt-2">
+                    <h4 className="text-13 font-semibold text-white mb-2">Pending invites</h4>
+                    <div className="divide-y divide-black-700/60">
+                      {pendingInvites.map((inv) => (
+                        <div key={inv.id} className="py-2.5 flex items-center justify-between gap-4">
+                          <div>
+                            <p className="text-13 font-medium text-white">{inv.email}</p>
+                            <p className="text-12 text-black-400">
+                              {inv.role} · expires {new Date(inv.expires_at).toLocaleDateString()}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleRevokeInvite(inv.id)}
+                            disabled={myRole !== "owner" && myRole !== "admin"}
+                            className="rounded-lg bg-black-800 hover:bg-black-700 px-3 py-1.5 text-12 font-medium text-rose-300 disabled:opacity-50"
+                          >
+                            Revoke
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {inviteLink && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-4 space-y-2">
+                    <p className="text-13 text-emerald-200 font-medium">
+                      Invite created. There is no invite-mail sender yet, so
+                      share this link with your teammate:
+                    </p>
+                    <p className="text-12 text-white break-all">{inviteLink}</p>
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard?.writeText(inviteLink)}
+                      className="rounded-lg bg-black-800 hover:bg-black-700 px-3 py-1.5 text-12 font-medium text-white"
+                    >
+                      Copy invite link
+                    </button>
+                  </div>
+                )}
+
+                {/* Ownership transfer (RBAC-06) — owner only */}
+                {myRole === "owner" && members.some((m) => m.role !== "owner") && (
+                  <div className="pt-4 border-t border-black-700 space-y-3">
+                    <div>
+                      <h4 className="text-14 font-semibold text-white">Transfer ownership</h4>
+                      <p className="text-12 text-black-400 mt-0.5">
+                        The new owner must already be a member. You become an
+                        admin. This cannot be undone except by the new owner
+                        transferring it back.
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <select
+                        value={transferTarget}
+                        onChange={(e) => setTransferTarget(e.target.value)}
+                        className="flex-1 rounded-xl border border-black-600 bg-black-800 px-4 py-2.5 text-13 text-white focus:outline-none focus:border-purple-500"
+                        aria-label="New owner"
+                      >
+                        <option value="">Choose a member…</option>
+                        {members
+                          .filter((m) => m.role !== "owner")
+                          .map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({m.email})
+                            </option>
+                          ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!transferTarget}
+                        onClick={() => setTransferConfirmOpen(true)}
+                        className="rounded-xl bg-black-800 hover:bg-black-700 border border-black-600 px-4 py-2 text-13 font-medium text-white disabled:opacity-50"
+                      >
+                        Transfer…
+                      </button>
+                    </div>
+                    {transferError && (
+                      <p className="text-13 text-rose-400">{transferError}</p>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* INVITE MODAL */}
+            <Modal
+              isOpen={inviteModalOpen}
+              onClose={() => setInviteModalOpen(false)}
+              title="Invite Teammate"
+            >
+              <form onSubmit={handleInviteSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-12 text-black-300 mb-1">
+                    Teammate Work Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="colleague@company.com"
+                    className="input-field py-2 text-13"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-12 text-black-300 mb-1">Role</label>
+                  <select
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value as "admin" | "member")}
+                    className="w-full rounded-xl border border-black-600 bg-black-800 px-4 py-2.5 text-13 text-white focus:outline-none focus:border-purple-500"
+                  >
+                    <option value="member">Member (Can create & manage sequences)</option>
+                    <option value="admin">Admin (Can manage billing & integrations)</option>
+                  </select>
+                </div>
+
+                {inviteError && (
+                  <p className="text-13 text-rose-400">{inviteError}</p>
+                )}
+
+                <div className="flex justify-end gap-3 pt-3 border-t border-black-700">
+                  <button
+                    type="button"
+                    onClick={() => setInviteModalOpen(false)}
+                    className="rounded-xl bg-black-800 hover:bg-black-700 px-4 py-2 text-13 font-medium text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isInviting}
+                    className="rounded-xl bg-purple-600 hover:bg-purple-500 px-5 py-2 text-13 font-semibold text-white shadow-glow-purple disabled:opacity-50 inline-flex items-center gap-2"
+                  >
+                    {isInviting && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Send Invitation
+                  </button>
+                </div>
+              </form>
+            </Modal>
+
+            {/* TRANSFER CONFIRM MODAL */}
+            <Modal
+              isOpen={transferConfirmOpen}
+              onClose={() => setTransferConfirmOpen(false)}
+              title="Transfer Workspace Ownership"
+            >
+              <div className="space-y-4">
+                <p className="text-13 text-black-300 leading-relaxed">
+                  Transfer ownership of {currentWorkspaceName} to{" "}
+                  <strong className="text-white">
+                    {members.find((m) => m.id === transferTarget)?.name} (
+                    {members.find((m) => m.id === transferTarget)?.email})
+                  </strong>
+                  ? You will become an admin and will no longer be able to
+                  delete the workspace or transfer it again.
+                </p>
+                {transferError && (
+                  <p className="text-13 text-rose-400">{transferError}</p>
+                )}
+                <div className="flex justify-end gap-3 pt-3 border-t border-black-700">
+                  <button
+                    type="button"
+                    onClick={() => setTransferConfirmOpen(false)}
+                    className="rounded-xl bg-black-800 hover:bg-black-700 px-4 py-2 text-13 font-medium text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleTransferOwnership()}
+                    className="rounded-xl bg-rose-600 hover:bg-rose-500 px-5 py-2 text-13 font-semibold text-white"
+                  >
+                    Transfer Ownership
+                  </button>
+                </div>
               </div>
-            </form>
-          </Modal>
+            </Modal>
+          </div>
         </div>
       )}
 
@@ -952,25 +1476,40 @@ export default function SettingsPage() {
             </p>
           </div>
 
-          <div className="rounded-2xl border border-rose-500/30 bg-rose-950/20 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div>
-              <p className="font-semibold text-white text-14">
-                Delete this workspace
-              </p>
-              <p className="text-12 text-rose-300/80 mt-0.5">
-                Permanently delete all campaigns, lead contact data, and active sequences.
-              </p>
+          {workspaceDeleted ? (
+            <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-5 text-13 text-emerald-200">
+              Workspace deleted. Your other workspaces (if any) are
+              unaffected. Use the sidebar workspace switcher to continue.
             </div>
+          ) : myRole !== "owner" ? (
+            <div className="rounded-2xl border border-black-600 bg-black-800/60 p-5 text-13 text-black-300">
+              Only the workspace owner can delete this workspace.
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-rose-500/30 bg-rose-950/20 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div>
+                <p className="font-semibold text-white text-14">
+                  Delete this workspace
+                </p>
+                <p className="text-12 text-rose-300/80 mt-0.5">
+                  Permanently delete all campaigns, lead contact data, and active sequences.
+                  {isDemo
+                    ? " Demo mode: nothing is stored, so there is nothing to delete."
+                    : " Any live Stripe subscription is cancelled; the Stripe customer and billing history are kept."}
+                </p>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => setDeleteModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-13 font-semibold text-white transition-colors self-start sm:self-auto shrink-0"
-            >
-              <Trash2 className="h-4 w-4" />
-              <span>Delete Workspace</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                disabled={isDemo}
+                onClick={() => setDeleteModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-13 font-semibold text-white transition-colors self-start sm:self-auto shrink-0 disabled:opacity-50"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Delete Workspace</span>
+              </button>
+            </div>
+          )}
 
           {/* DELETE CONFIRMATION MODAL */}
           <Modal
@@ -986,10 +1525,30 @@ export default function SettingsPage() {
                     Are you absolutely sure?
                   </p>
                   <p className="leading-relaxed">
-                    This action cannot be undone. In demo mode, this will simulate deleting Alex Vance&apos;s Workspace.
+                    This action cannot be undone. All campaigns, leads,
+                    messages and sequences in {currentWorkspaceName} will be
+                    permanently deleted. Billing history and the audit trail
+                    are retained.
                   </p>
                 </div>
               </div>
+
+              <div>
+                <label className="block text-12 text-black-300 mb-1">
+                  Type the workspace name ({currentWorkspaceName}) to confirm
+                </label>
+                <input
+                  type="text"
+                  value={deleteConfirmName}
+                  onChange={(e) => setDeleteConfirmName(e.target.value)}
+                  placeholder={currentWorkspaceName}
+                  className="input-field py-2 text-13"
+                />
+              </div>
+
+              {deleteError && (
+                <p className="text-13 text-rose-400">{deleteError}</p>
+              )}
 
               <div className="flex justify-end gap-3 pt-3 border-t border-black-700">
                 <button
@@ -1001,9 +1560,14 @@ export default function SettingsPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDeleteModalOpen(false)}
-                  className="rounded-xl bg-rose-600 hover:bg-rose-500 px-5 py-2 text-13 font-semibold text-white"
+                  disabled={
+                    isDeletingWorkspace ||
+                    deleteConfirmName.trim() !== currentWorkspaceName
+                  }
+                  onClick={() => void handleDeleteWorkspace()}
+                  className="rounded-xl bg-rose-600 hover:bg-rose-500 px-5 py-2 text-13 font-semibold text-white disabled:opacity-50 inline-flex items-center gap-2"
                 >
+                  {isDeletingWorkspace && <Loader2 className="h-4 w-4 animate-spin" />}
                   Permanently Delete
                 </button>
               </div>

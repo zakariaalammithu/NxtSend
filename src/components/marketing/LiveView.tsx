@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import Image from "next/image";
 import {
   BarChart3,
@@ -399,10 +399,30 @@ const PANES: Record<PaneKey, () => React.ReactNode> = {
 export function LiveView() {
   const [tab, setTab] = useState<TabKey>("inbox");
   const [view, setView] = useState<PaneKey>("inbox");
+  // UI-10: roving tabindex needs direct access to the tab buttons.
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const selectTab = (key: TabKey) => {
     setTab(key);
     setView(key);
+  };
+
+  /**
+   * ARIA tabs keyboard support (UI-10): Left/Right move to the
+   * previous/next tab (wrapping), Home/End jump to the first/last.
+   * Auto-activation: moving focus also selects the tab, so the copy
+   * and the preview follow the keyboard, not just the mouse.
+   */
+  const onTabKeyDown = (e: KeyboardEvent, index: number) => {
+    let next: number | null = null;
+    if (e.key === "ArrowRight") next = (index + 1) % TABS.length;
+    else if (e.key === "ArrowLeft") next = (index - 1 + TABS.length) % TABS.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = TABS.length - 1;
+    if (next === null) return;
+    e.preventDefault();
+    selectTab(TABS[next].key);
+    tabRefs.current[next]?.focus();
   };
 
   const selectNav = (key: PaneKey) => {
@@ -432,14 +452,21 @@ export function LiveView() {
               aria-label="Workspace views"
               className="inline-flex items-center gap-1 rounded-full border border-black-600 bg-black-800 p-1"
             >
-              {TABS.map((t) => {
+              {TABS.map((t, i) => {
                 const active = tab === t.key;
                 return (
                   <button
                     key={t.key}
+                    ref={(el) => {
+                      tabRefs.current[i] = el;
+                    }}
                     role="tab"
+                    id={`liveview-tab-${t.key}`}
                     aria-selected={active}
+                    aria-controls="liveview-panel"
+                    tabIndex={active ? 0 : -1}
                     onClick={() => selectTab(t.key)}
+                    onKeyDown={(e) => onTabKeyDown(e, i)}
                     className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-12 font-bold uppercase tracking-wide transition-colors ${
                       active
                         ? "bg-white text-black-900"
@@ -453,20 +480,26 @@ export function LiveView() {
               })}
             </div>
 
-            <h3 className="mt-8 text-36 font-bold leading-[1.12] tracking-tight text-white sm:text-44">
-              {copy.heading}
-            </h3>
-            <p className="mt-4 max-w-md text-16 leading-relaxed text-black-400">
-              {copy.body}
-            </p>
-            <ul className="mt-8 space-y-3">
-              {copy.bullets.map((b) => (
-                <li key={b} className="flex items-start gap-2.5 text-15 text-black-200">
-                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-purple-400" />
-                  <span>{b}</span>
-                </li>
-              ))}
-            </ul>
+            <div
+              role="tabpanel"
+              id="liveview-panel"
+              aria-labelledby={`liveview-tab-${tab}`}
+            >
+              <h3 className="mt-8 text-36 font-bold leading-[1.12] tracking-tight text-white sm:text-44">
+                {copy.heading}
+              </h3>
+              <p className="mt-4 max-w-md text-16 leading-relaxed text-black-400">
+                {copy.body}
+              </p>
+              <ul className="mt-8 space-y-3">
+                {copy.bullets.map((b) => (
+                  <li key={b} className="flex items-start gap-2.5 text-15 text-black-200">
+                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-purple-400" />
+                    <span>{b}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
 
           {/* Right: interactive preview */}

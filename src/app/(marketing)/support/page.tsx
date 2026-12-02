@@ -29,8 +29,8 @@ export const metadata: Metadata = {
  * provider or an owner-side setup (a connected LinkedIn provider, a
  * verified sending domain, a connected provider), the guide says so
  * instead of inventing a flow. Billing is described as what it is —
- * per-seat Stripe subscriptions with plan usage limits; NxtSend has
- * no prepaid-balance system.
+ * flat-plan Stripe subscriptions with plan usage limits; NxtSend has
+ * no prepaid-balance system, no per-seat pricing and no free trial.
  */
 
 interface GuideSection {
@@ -77,8 +77,8 @@ const GUIDES: GuideSection[] = [
     intro:
       "Campaigns are built in the wizard (Create → Audience → Sequence → Launch) and managed from the campaign list, which shows real performance per campaign:",
     bullets: [
-      "Audiences come from your leads: import a CSV, or save an audience source definition (for example a LinkedIn search or a Sales Navigator list) and reuse it across campaigns.",
-      "Sequences mix email steps and LinkedIn steps, with delays between them and A/B variants you can test against each other. Email steps send through your connected sending setup; see the LinkedIn section below for how LinkedIn steps behave.",
+      "Audiences come from your leads: import a CSV, or save an audience source definition and reuse it across campaigns.",
+      "Sequences mix email steps and LinkedIn steps, with delays between them. Email steps send through your connected sending setup; see the LinkedIn section below for how LinkedIn steps behave.",
       "Stop rules protect you automatically: when a contact replies, bounces, complains or unsubscribes, their sequence stops.",
       "Each sending account has daily limits you control on the Accounts page — the executor respects them instead of blasting through.",
       "Pause, resume, archive or duplicate a campaign from its menu in the campaign list; drafts can be picked up where you left them.",
@@ -95,7 +95,6 @@ const GUIDES: GuideSection[] = [
       "You never share your LinkedIn password with the NxtSend team; account connection follows a guided sign-in flow.",
       "Each LinkedIn account can run a warm-up program from the Accounts page: pick a preset (Conservative — 21 days, Balanced — 18 days, Accelerated — 12 days) or build your own schedule, and the account's daily actions ramp up phase by phase. The program is yours to control — edit the schedule, pin a single action to a fixed cap, pause it (its clock freezes), restart it, or mark the account ready at any time. Your stored daily limits always apply when they are lower than a phase cap.",
       "While an account is warming, campaign steps that would pass today's cap are deferred, not dropped: they stay due, go out on a later day, and the campaign's activity log says so plainly. Warm-up is a pacing tool, not a safety guarantee — LinkedIn's own limits and terms always apply to every account.",
-      "Rented outreach profiles (Avatars) are ordered inside the app and added straight to your workspace, ready to include in campaigns alongside your own profiles.",
       "Keep volumes reasonable and your targeting relevant: you are responsible for complying with LinkedIn's own terms for every account you connect, and for the messages your campaigns send.",
     ],
   },
@@ -132,9 +131,9 @@ const GUIDES: GuideSection[] = [
     intro:
       "NxtSend billing is subscription-based, handled through Stripe — you subscribe to a plan, and the plan's usage limits apply to your workspace. Your dashboard shows live usage against those limits, taken from your actual activity.",
     bullets: [
-      "Outreach seats are $49 per seat per month. The Agency plan starts at $499 per month for 20 seats included, plus $20 per additional seat. Avatars are $387 per month with 3 profiles included.",
+      "Plans are flat monthly rates: Free $0, Starter $49, Growth $149 and Agency $299 per month. Yearly billing takes 25% off: Starter $36.75 a month ($441 a year), Growth $111.75 a month ($1,341 a year), Agency $224.25 a month ($2,691 a year).",
       "Yearly billing takes 25% off the monthly figures.",
-      "There is no prepaid balance to top up: if you approach a plan limit, the dashboard's usage view shows it, and raising the limit means changing plan or seats.",
+      "There is no prepaid balance to top up: if you approach a plan limit, the dashboard's usage view shows it, and raising the limit means changing plan.",
       "Payment is by card through Stripe's checkout; invoices and receipts come from Stripe.",
       "Questions about a charge or a plan change we cannot self-serve yet: email hello@nxtsend.com and we will sort it out.",
     ],
@@ -158,12 +157,12 @@ const FAQS: HomeFaqItem[] = [
   {
     question: "Is there a free trial?",
     answer:
-      "Yes — the LinkedIn Outreach plan comes with a 14-day free trial, so you can run a first campaign before you pay anything.",
+      "No — there is no free trial. You can start on the Free plan instead: it costs nothing and needs no card.",
   },
   {
-    question: "Can I try rental LinkedIn accounts for free?",
+    question: "Can I rent LinkedIn profiles through NxtSend?",
     answer:
-      "Rented profiles are paid for upfront, so there is no free rental period. If a rented profile turns out not to be right for you, a 48-hour money-back window applies.",
+      "Not today — rented LinkedIn profiles are not something we offer. There is no avatar rental or ordering flow in NxtSend.",
   },
   {
     question: "Do I need to share the LinkedIn password for my account?",

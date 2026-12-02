@@ -19,9 +19,12 @@ interface FooterColumn {
 /* Footer columns (P10) — every link points at a route that exists, and
    every anchor at an id that exists on the target page. There is no
    public Features, Campaigns or About route, so those labels are not
-   linked: campaign help lives under Resources as the /support#campaigns
-   guide. Legal links live in Company & Legal; the bottom row stays
-   slim (copyright + contact email only). */
+   linked. UI-01: the "Getting Started" and "Campaign Setup" links
+   are removed, not retargeted — the support page defines only
+   id="faq", so retargeting both there would triple-link /support#faq
+   and break the footer's no-duplicate-hrefs rule; the guides they
+   named do not exist as sections. Legal links live in Company &
+   Legal; the bottom row stays slim (copyright + contact email only). */
 export const FOOTER_COLUMNS: FooterColumn[] = [
   {
     title: "Product",
@@ -40,8 +43,6 @@ export const FOOTER_COLUMNS: FooterColumn[] = [
       { label: "Help & Support", href: "/support" },
       { label: "Academy", href: "/academy" },
       { label: "FAQ", href: "/support#faq" },
-      { label: "Getting Started", href: "/support#getting-started" },
-      { label: "Campaign Setup", href: "/support#campaigns" },
       { label: "Contact Us", href: "/contact" },
     ],
   },

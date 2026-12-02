@@ -186,8 +186,138 @@ export default function DashboardLayout({
     };
   }, [pathname]);
 
-  // Mock workspace
-  const currentWorkspace = "Alex Vance's Workspace";
+  // Real identity + workspaces (RBAC-05): loaded from the signed-in
+  // session, never hardcoded. In demo mode (no Supabase client) the
+  // labelled demo identity is shown instead.
+  interface SidebarWorkspace {
+    id: string;
+    name: string;
+    plan: string;
+    role: "owner" | "admin" | "member";
+  }
+  interface SidebarProfile {
+    name: string;
+    email: string;
+    initials: string;
+  }
+  const [isDemoMode, setIsDemoMode] = React.useState(false);
+  const [profile, setProfile] = React.useState<SidebarProfile>({
+    name: "Demo User",
+    email: "Demo mode",
+    initials: "DU",
+  });
+  const [workspaces, setWorkspaces] = React.useState<SidebarWorkspace[]>([
+    { id: "ws_demo_001", name: "Demo Workspace", plan: "free", role: "owner" },
+  ]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = React.useState<string>("ws_demo_001");
+  const [workspaceError, setWorkspaceError] = React.useState<string | null>(null);
+
+  const currentWorkspace =
+    workspaces.find((w) => w.id === activeWorkspaceId)?.name ??
+    workspaces[0]?.name ??
+    "My Workspace";
+
+  const loadWorkspaces = React.useCallback(async () => {
+    const supabase = createClient();
+    if (!supabase) {
+      setIsDemoMode(true);
+      return;
+    }
+    setIsDemoMode(false);
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (user) {
+        const { data: profileRow } = await supabase
+          .from("profiles")
+          .select("full_name, email")
+          .eq("id", user.id)
+          .single();
+        const name =
+          (profileRow?.full_name as string | undefined) ||
+          user.email?.split("@")[0] ||
+          "User";
+        const email = (profileRow?.email as string | undefined) ?? user.email ?? "";
+        const initials = name
+          .split(" ")
+          .map((p) => p[0])
+          .join("")
+          .slice(0, 2)
+          .toUpperCase();
+        setProfile({ name, email, initials });
+      }
+      const res = await fetch("/api/workspaces", { cache: "no-store" });
+      if (!res.ok) {
+        setWorkspaceError("Could not load your workspaces.");
+        return;
+      }
+      const data = (await res.json()) as { workspaces?: SidebarWorkspace[] };
+      const list = data.workspaces ?? [];
+      if (list.length > 0) {
+        setWorkspaces(list);
+        // Prefer the stored switch, else the earliest membership
+        // (the server already orders earliest-first).
+        let stored: string | null = null;
+        try {
+          stored = window.localStorage.getItem("nxtsend:active_workspace_id");
+        } catch {
+          stored = null;
+        }
+        setActiveWorkspaceId(
+          stored && list.some((w) => w.id === stored) ? stored : list[0].id
+        );
+      }
+    } catch {
+      setWorkspaceError("Could not load your workspaces.");
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadWorkspaces();
+  }, [loadWorkspaces]);
+
+  // AUTH-02: record the sign-in once per browser session. Every
+  // sign-in (password and OAuth) lands on the dashboard, and the
+  // endpoint dedupes repeat calls within 10 minutes server-side.
+  React.useEffect(() => {
+    if (isDemoMode) return;
+    try {
+      if (window.sessionStorage.getItem("nxtsend:login-event-sent")) return;
+      window.sessionStorage.setItem("nxtsend:login-event-sent", "1");
+    } catch {
+      return;
+    }
+    fetch("/api/workspaces/session-events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: "login" }),
+    }).catch(() => {
+      /* best-effort; a failed write must not break the dashboard */
+    });
+  }, [isDemoMode]);
+
+  const handleSwitchWorkspace = async (id: string) => {
+    setWorkspaceMenuOpen(false);
+    if (id === activeWorkspaceId) return;
+    try {
+      const res = await fetch("/api/workspaces/switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceId: id }),
+      });
+      if (!res.ok) return;
+      try {
+        window.localStorage.setItem("nxtsend:active_workspace_id", id);
+      } catch {
+        /* storage unavailable — resolution still works */
+      }
+      setActiveWorkspaceId(id);
+      router.refresh();
+    } catch {
+      /* switch is best-effort chrome; the page still works */
+    }
+  };
 
   // Real notifications (Stage D): stored records from
   // GET /api/notifications — created by product events (today:
@@ -315,6 +445,7 @@ export default function DashboardLayout({
               onClick={() => setIsCollapsed(true)}
               className="hidden lg:flex h-7 w-7 items-center justify-center rounded-lg text-black-400 hover:text-white hover:bg-black-800 transition-colors"
               title="Collapse sidebar"
+              aria-label="Collapse sidebar"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
@@ -329,6 +460,7 @@ export default function DashboardLayout({
               onClick={() => setIsCollapsed(false)}
               className="h-7 w-7 flex items-center justify-center rounded-lg text-black-400 hover:text-white hover:bg-black-800 transition-colors"
               title="Expand sidebar"
+              aria-label="Expand sidebar"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -358,19 +490,27 @@ export default function DashboardLayout({
                   <div className="px-2.5 py-1.5 text-11 font-semibold uppercase tracking-wider text-black-400">
                     Workspaces
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setWorkspaceMenuOpen(false)}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-white bg-purple-600/15"
-                  >
-                    <span className="truncate">{currentWorkspace}</span>
-                    <Check className="h-3.5 w-3.5 text-purple-400" />
-                  </button>
+                  {workspaceError && (
+                    <div className="px-2.5 py-1.5 text-11 text-rose-300">{workspaceError}</div>
+                  )}
+                  {workspaces.map((w) => (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => void handleSwitchWorkspace(w.id)}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-white hover:bg-black-700/50"
+                    >
+                      <span className="truncate">{w.name}</span>
+                      {w.id === activeWorkspaceId && (
+                        <Check className="h-3.5 w-3.5 text-purple-400" />
+                      )}
+                    </button>
+                  ))}
                   <button
                     type="button"
                     onClick={() => {
                       setWorkspaceMenuOpen(false);
-                      router.push("/dashboard/settings");
+                      router.push("/dashboard/settings?tab=team");
                     }}
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-black-300 hover:text-white hover:bg-black-700/50 mt-0.5"
                   >
@@ -443,14 +583,14 @@ export default function DashboardLayout({
             <div className="flex items-center justify-between rounded-xl p-2 bg-black-800/40">
               <div className="flex items-center gap-2.5 overflow-hidden">
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-purple-600/20 text-purple-300 text-12 font-bold border border-purple-500/30">
-                  AV
+                  {profile.initials}
                 </div>
                 <div className="flex flex-col overflow-hidden">
                   <span className="text-13 font-semibold text-white truncate">
-                    Alex Vance
+                    {profile.name}
                   </span>
                   <span className="text-11 text-black-400 truncate">
-                    alex@nxtsend.com
+                    {profile.email}
                   </span>
                 </div>
               </div>
@@ -459,6 +599,7 @@ export default function DashboardLayout({
                 onClick={handleLogout}
                 className="h-8 w-8 flex items-center justify-center rounded-lg text-black-400 hover:text-rose-400 hover:bg-black-700/50 transition-colors"
                 title="Log Out"
+                aria-label="Log out"
               >
                 <LogOut className="h-4 w-4" />
               </button>
@@ -466,13 +607,14 @@ export default function DashboardLayout({
           ) : (
             <div className="flex flex-col items-center gap-2 py-1">
               <div className="flex h-8 w-8 items-center justify-center rounded-full bg-purple-600/20 text-purple-300 text-12 font-bold border border-purple-500/30">
-                AV
+                {profile.initials}
               </div>
               <button
                 type="button"
                 onClick={handleLogout}
                 className="h-7 w-7 flex items-center justify-center rounded-lg text-black-400 hover:text-rose-400"
                 title="Log Out"
+                aria-label="Log out"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>
@@ -491,6 +633,7 @@ export default function DashboardLayout({
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               className="lg:hidden flex h-9 w-9 items-center justify-center rounded-xl bg-black-800 text-black-300 hover:text-white"
+              aria-label="Open menu"
             >
               <Zap className="h-4.5 w-4.5 text-purple-400" />
             </button>
@@ -502,9 +645,11 @@ export default function DashboardLayout({
               <span className="font-semibold text-white truncate max-w-[200px] sm:max-w-xs">
                 {currentWorkspace}
               </span>
-              <span className="demo-badge ml-1 text-10 py-0.5 px-2">
-                Demo
-              </span>
+              {isDemoMode && (
+                <span className="demo-badge ml-1 text-10 py-0.5 px-2">
+                  Demo
+                </span>
+              )}
             </div>
           </div>
 
@@ -601,7 +746,7 @@ export default function DashboardLayout({
                 className="flex items-center gap-2 rounded-xl bg-black-800 border border-black-700 p-1.5 hover:border-black-600 transition-colors"
               >
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-tr from-purple-600 to-orange-500 text-white text-11 font-bold">
-                  AV
+                  {profile.initials}
                 </div>
                 <ChevronDown className="h-3.5 w-3.5 text-black-400 hidden sm:block mr-1" />
               </button>
@@ -609,8 +754,8 @@ export default function DashboardLayout({
               {avatarMenuOpen && (
                 <div className="absolute right-0 top-full mt-2 w-52 rounded-2xl bg-black-800 border border-black-600 p-2 shadow-2xl z-40 text-13 animate-fade-in">
                   <div className="px-3 py-2 border-b border-black-700">
-                    <p className="font-semibold text-white">Alex Vance</p>
-                    <p className="text-11 text-black-400 truncate">alex@nxtsend.com</p>
+                    <p className="font-semibold text-white">{profile.name}</p>
+                    <p className="text-11 text-black-400 truncate">{profile.email}</p>
                   </div>
                   <div className="py-1 space-y-0.5">
                     <Link

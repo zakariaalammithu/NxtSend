@@ -58,3 +58,46 @@ export async function ensureDefaultWorkspace(
     );
   }
 }
+
+/**
+ * Records a login event (AUTH-02, migration 040 `login_events`).
+ *
+ * MUST be called with a service-role client from a route handler that
+ * has already verified the caller's session — `login_events` has no
+ * client RLS policies, so the browser must never write it directly.
+ * Best-effort: a failed write is logged, never thrown — recording a
+ * sign-in must not break the sign-in itself.
+ *
+ * NOTE on the call site: the canonical hooks are the password
+ * login form (LoginForm POSTs to /api/workspaces/session-events
+ * after a successful sign-in) and the OAuth callback
+ * (/auth/callback calls this directly with the service-role client).
+ * The dashboard layout also fires POST /api/workspaces/session-events
+ * once per browser session, with a 10-minute server-side dedupe, so
+ * one sign-in produces one `login` row even when both hooks fire.
+ */
+export async function recordLoginEvent(
+  admin: SupabaseClient,
+  entry: {
+    userId: string;
+    workspaceId?: string | null;
+    event: "login" | "logout" | "session_revoked" | "password_reset_requested";
+    ip?: string | null;
+    userAgent?: string | null;
+  }
+): Promise<void> {
+  try {
+    const { error } = await admin.from("login_events").insert({
+      user_id: entry.userId,
+      workspace_id: entry.workspaceId ?? null,
+      event: entry.event,
+      ip: entry.ip ?? null,
+      user_agent: entry.userAgent ?? null,
+    });
+    if (error) {
+      console.error("[NxtSend] Failed to record login event:", error.message);
+    }
+  } catch (err) {
+    console.error("[NxtSend] Failed to record login event:", err);
+  }
+}

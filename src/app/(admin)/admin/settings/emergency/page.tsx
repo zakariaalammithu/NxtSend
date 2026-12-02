@@ -205,9 +205,12 @@ export default function AdminEmergencyPage() {
             <strong className="text-black-200">Revoke all sessions:</strong>{" "}
             Supabase Auth exposes session administration per user; a global
             revoke is not wired because it would sign out every customer
-            without a recovery path. Per-user suspension (Admin → Users)
-            already takes effect at the target&rsquo;s next sign-in and immediately
-            for admin API calls.
+            without a recovery path. Per-user revocation IS wired: Admin →
+            System → Sessions lists recent sign-ins with a Revoke button
+            per user (<a href="/admin/system/online" className="text-purple-400 hover:text-purple-300 underline">open Sessions</a>).
+            Per-user suspension (Admin → Users) already takes effect at
+            the target&rsquo;s next sign-in and immediately for admin API
+            calls.
           </li>
         </ul>
       </div>

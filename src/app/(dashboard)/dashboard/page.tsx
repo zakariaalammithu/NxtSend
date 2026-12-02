@@ -238,6 +238,7 @@ export default function DashboardOverviewPage() {
       {/* Primary Stats Grid — every value comes from a repository */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4.5">
         <StatsCard
+          href="/dashboard/leads"
           label="Total Leads"
           value={isLoading ? "…" : (leadCount ?? 0)}
           icon={Users}
@@ -249,6 +250,7 @@ export default function DashboardOverviewPage() {
           isDemo={isDemo}
         />
         <StatsCard
+          href="/dashboard/campaigns"
           label="Active Campaigns"
           value={isLoading ? "…" : activeCampaigns}
           icon={Target}
@@ -260,6 +262,7 @@ export default function DashboardOverviewPage() {
           isDemo={isDemo}
         />
         <StatsCard
+          href="/dashboard/inbox"
           label="Unread Conversations"
           value={isLoading ? "…" : (unreadCount ?? 0)}
           icon={MessageSquare}
@@ -267,6 +270,7 @@ export default function DashboardOverviewPage() {
           isDemo={isDemo}
         />
         <StatsCard
+          href="/dashboard/analytics"
           label="Emails This Month"
           value={isLoading ? "…" : (emailsCheck?.used ?? 0)}
           icon={Mail}
@@ -435,10 +439,6 @@ export default function DashboardOverviewPage() {
             </Link>
           </div>
 
-          <div className="rounded-xl border border-purple-500/20 bg-purple-600/5 p-3 text-12 text-purple-200">
-            💡 <strong>Pro Tip:</strong> Sequences combining LinkedIn connection
-            touches + Day 2 email have 2.8x higher reply rates.
-          </div>
         </div>
       </div>
 

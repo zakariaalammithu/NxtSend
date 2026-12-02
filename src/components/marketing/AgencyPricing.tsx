@@ -5,8 +5,7 @@ import Link from "next/link";
 import { ArrowRight, Briefcase, Check } from "lucide-react";
 import { AuroraBg } from "./AuroraBg";
 import {
-  AGENCY_EXTRA_SEAT_PRICES,
-  AGENCY_PRICES,
+  PLAN_PRICES,
   formatAnnualTotal,
   formatPrice,
   priceFor,
@@ -21,21 +20,22 @@ import { BillingToggle } from "./BillingToggle";
  * aurora card — the "agency" CSS aurora on small screens, the dark
  * "avatar" aurora from md up (see AuroraBg; same family as the
  * homepage / avatars pricing cards). Left: plan, "From:" price
- * block and the frosted "Schedule a call" pill; right: the small
+ * block and the frosted "Request a call" pill; right: the small
  * Monthly/Yearly toggle and the feature list. Copy rewritten
  * originally for NxtSend in Phase-2 Stage 2; structure is
  * unchanged. No external booking link is carried over — the CTA
  * points at /demo, as elsewhere in this rebuild.
  *
- * Prices come from the shared model in src/lib/marketing-prices.ts:
- * monthly renders the long-standing figures; yearly shows the exact
- * monthly-equivalents at the advertised -25% plus a "billed annually"
- * caption covering the plan total and the extra-seat rate.
+ * Prices come from the shared flat-catalog model in
+ * src/lib/marketing-prices.ts (BILL-02): Agency $299/mo, yearly the
+ * exact monthly-equivalent at the advertised -25% plus a "billed
+ * annually" caption with the annual total. No per-seat price, no
+ * extra-seat price, no full rebranding claim (UI-08).
  */
 
 const FEATURES = [
   "Guided onboarding over Slack",
-  "Complete white-label setup",
+  "Client reporting under your brand",
   "Shared access for your team",
   "Help migrating existing profiles",
 ] as const;
@@ -63,27 +63,20 @@ export function AgencyPricing() {
               For agencies managing outreach across client accounts.
             </p>
             <div className="mt-8">
-              <span className="text-15 font-medium text-white/70">From:</span>
               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-2">
                 <span className="text-36 font-medium leading-none text-white sm:text-48 xl:text-54">
-                  {formatPrice(priceFor(AGENCY_PRICES, billing))}
+                  {formatPrice(priceFor(PLAN_PRICES.agency, billing))}
                 </span>
                 <span className="flex flex-col items-start gap-1.5">
                   <span className="text-20 font-medium text-white">
-                    /20 seats
-                  </span>
-                  <span className="rounded-full bg-black-900 px-2.5 py-1 text-12 font-semibold text-white">
-                    +{formatPrice(priceFor(AGENCY_EXTRA_SEAT_PRICES, billing))}{" "}
-                    per new seat
+                    /month
                   </span>
                 </span>
               </div>
               {yearly && (
                 <p className="mt-3 text-13 text-white/60">
-                  {formatAnnualTotal(AGENCY_PRICES.yearlyTotal)} billed
-                  annually · extra seats{" "}
-                  {formatPrice(AGENCY_EXTRA_SEAT_PRICES.yearlyMonthlyEq)}/mo
-                  billed annually
+                  {formatAnnualTotal(PLAN_PRICES.agency.yearlyTotal)} billed
+                  annually
                 </p>
               )}
             </div>
@@ -91,7 +84,7 @@ export function AgencyPricing() {
               href="/demo"
               className="mt-auto flex h-12.5 w-full items-center justify-center rounded-full border border-white/15 bg-black/20 text-15 font-semibold text-white shadow-[inset_-4px_-4px_12px_0_rgba(255,255,255,0.08),inset_4px_4px_20px_0_rgba(255,255,255,0.25),0_4px_20px_0_rgba(0,0,0,0.25)] backdrop-blur-md transition-colors hover:bg-black/30 md:mt-10"
             >
-              Schedule a call
+              Request a call
             </Link>
           </div>
 

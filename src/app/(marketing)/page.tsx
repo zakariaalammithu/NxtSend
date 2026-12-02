@@ -1,14 +1,11 @@
 import Link from "next/link";
 import { SectionGlow } from "@/components/marketing/SectionGlow";
-import Image from "next/image";
 import type { Metadata } from "next";
 import {
   ArrowRight,
   Check,
   ShieldCheck,
   Headphones,
-  UserRound,
-  Users,
 } from "lucide-react";
 import { HomeFaq } from "@/components/marketing/HomeFaq";
 import { HomePricing } from "@/components/marketing/HomePricing";
@@ -20,40 +17,15 @@ import { HomeIntegrations } from "@/components/marketing/HomeIntegrations";
 export const metadata: Metadata = {
   title: { absolute: "NxtSend — Reach more of the right people on LinkedIn" },
   description:
-    "Run LinkedIn outreach from one workspace with NxtSend — multi-profile campaigns, rented avatars, AI-personalised messages and a unified inbox for every reply.",
+    "Run LinkedIn outreach from one workspace with NxtSend — multi-profile campaigns, AI-personalised messages and an email inbox for every reply.",
 };
-
-/* ── Rented accounts — sample profiles (illustrative personas, kept per D14) ── */
-const rentedAgents = [
-  { name: "Daniel C.", role: "Regional Director", photo: "/images/agents/daniel-c.webp" },
-  { name: "Emery E.", role: "Head of Sales", photo: "/images/agents/emery-e.webp" },
-  { name: "James Miller", role: "Senior Business Development", photo: "/images/agents/james-miller.webp" },
-  { name: "Michael B.", role: "Sales Agent", photo: "/images/agents/michael-b.webp" },
-  { name: "Thomas E.", role: "Sales Agent", photo: "/images/agents/thomas-e.webp" },
-  { name: "Emily Johnson", role: "Sales Agent", photo: "/images/agents/emily-johnson.webp" },
-  { name: "Olivia W.", role: "Sales Agent", photo: "/images/agents/olivia-w.webp" },
-  { name: "Chris H.", role: "Sales Agent", photo: "/images/agents/chris-h.webp" },
-];
-
-/* Map pins — the same illustrative personas placed over the regions panel
-   (positions are % of the 1200×350 panel slot, matched to the dot map). */
-const mapPins = [
-  { name: "Daniel C.", photo: "/images/agents/daniel-c.webp", left: "16.5%", top: "34%" },
-  { name: "Michael B.", photo: "/images/agents/michael-b.webp", left: "23.5%", top: "36.5%" },
-  { name: "Thomas E.", photo: "/images/agents/thomas-e.webp", left: "29.8%", top: "31.3%" },
-  { name: "James Miller", photo: "/images/agents/james-miller.webp", left: "37%", top: "74.5%" },
-  { name: "Emery E.", photo: "/images/agents/emery-e.webp", left: "49.4%", top: "31.5%" },
-  { name: "Emily Johnson", photo: "/images/agents/emily-johnson.webp", left: "54%", top: "23%" },
-  { name: "Olivia W.", photo: "/images/agents/olivia-w.webp", left: "57%", top: "33%" },
-  { name: "Chris H.", photo: "/images/agents/chris-h.webp", left: "79.3%", top: "58.7%" },
-];
 
 /* ── How it works (original section — replaces the removed testimonial wall) ── */
 const howItWorksSteps = [
   {
     step: "Step 1",
     title: "Build your lead list",
-    text: "Start from a LinkedIn or Sales Navigator search, or import a CSV, then save the people you want to reach into a campaign list.",
+    text: "Import a CSV, then save the people you want to reach into a campaign list.",
   },
   {
     step: "Step 2",
@@ -68,12 +40,12 @@ const howItWorksSteps = [
   {
     step: "Step 4",
     title: "Send from multiple profiles",
-    text: "Run the campaign from your own accounts, rented avatars, or a mix of both — with per-profile daily limits respected.",
+    text: "Run the campaign from your own accounts, with per-account daily limits respected.",
   },
   {
     step: "Step 5",
     title: "Reply from one inbox",
-    text: "Every answer, whichever profile it arrived on, lands in the unified inbox, ready for you or a teammate to pick up.",
+    text: "Every answer, whichever profile it arrived on, lands in the email inbox, ready for you or a teammate to pick up.",
   },
   {
     step: "Step 6",
@@ -87,23 +59,23 @@ const faqs = [
   {
     question: "Can I rent LinkedIn outreach profiles directly through NxtSend?",
     answer:
-      "Yes. Rented profiles are ordered inside the app and added straight to your workspace, so you can include them in campaigns alongside your own accounts.",
+      "Not today — rented LinkedIn profiles are not something we offer. There is no avatar rental or ordering flow in NxtSend.",
   },
   {
     question:
       "I’m not interested in renting profiles, can I just add my own profiles?",
     answer:
-      "Of course. NxtSend works as a complete LinkedIn outreach workspace with your own profiles connected — renting extra profiles is simply there if you want more capacity.",
+      "Of course. NxtSend works as a complete LinkedIn outreach workspace with your own profiles connected.",
   },
   {
     question: "Is there a free trial?",
     answer:
-      "Yes — the LinkedIn Outreach plan comes with a 14-day free trial, so you can run a first campaign before you pay anything.",
+      "No — there is no free trial. You can start on the Free plan instead: it costs nothing and needs no card.",
   },
   {
-    question: "Can I try rental LinkedIn accounts for free?",
+    question: "Can I try NxtSend for free?",
     answer:
-      "Rented profiles are paid for upfront, so there is no free rental period. If a rented profile turns out not to be right for you, a 48-hour money-back window applies.",
+      "Yes — the Free plan is free, with no card required. Upgrade to a paid plan whenever you need higher limits.",
   },
   {
     question: "Can I message 1st connections?",
@@ -118,17 +90,17 @@ const faqs = [
   {
     question: "Do you support Sales Navigator?",
     answer:
-      "Yes. You can build lead lists from Sales Navigator searches and use them in your NxtSend campaigns, and lists can be shared with teammates inside the same workspace.",
+      "Not today — Sales Navigator searches are not something we offer. Audiences come from your own lead lists, imported as a CSV.",
   },
   {
-    question: "What are the white-labeling options with NxtSend?",
+    question: "What branding options are available with NxtSend?",
     answer:
       "NxtSend is not a fully white-labelled product today. Agencies can brand parts of the experience, including the account connection flow and client reporting, and fuller white-labelling is on our roadmap.",
   },
   {
     question: "Do you provide proxies, or do I have to bring my own?",
     answer:
-      "Rented profiles are set up to run from a location that matches the profile, so there is nothing separate for you to arrange. If you would rather use your own proxy setup, that is possible too.",
+      "Neither — proxies are not something we offer today, and there is no region-matched IP routing in the product.",
   },
 ];
 
@@ -167,7 +139,7 @@ export default function MarketingHomePage() {
           </h1>
 
           <p className="mt-6 max-w-2xl text-17 sm:text-20 leading-relaxed text-black-300">
-            NxtSend brings campaigns, rented profiles, personalised messaging
+            NxtSend brings campaigns, personalised messaging
             and every reply into one workspace, so your team can run LinkedIn
             outreach without juggling separate tools.
           </p>
@@ -185,7 +157,7 @@ export default function MarketingHomePage() {
           <div className="mt-10 flex flex-wrap items-center justify-center gap-2 sm:gap-4 text-13 text-black-400">
             <div className="flex items-center gap-1.5 rounded-full border border-black-700/80 bg-black-800/60 px-3.5 py-1.5 backdrop-blur-sm">
               <Check className="h-3.5 w-3.5 text-purple-400" />
-              <span>Free for 14 days</span>
+              <span>Free plan included</span>
             </div>
             <div className="flex items-center gap-1.5 rounded-full border border-black-700/80 bg-black-800/60 px-3.5 py-1.5 backdrop-blur-sm">
               <Check className="h-3.5 w-3.5 text-purple-400" />
@@ -205,123 +177,6 @@ export default function MarketingHomePage() {
       {/* ──────────────────────────────────────────────────────────────────── */}
       <TrustedBy />
 
-      {/* ──────────────────────────────────────────────────────────────────── */}
-      {/* 1. OUTREACH WITH RENTED ACCOUNTS */}
-      {/* ──────────────────────────────────────────────────────────────────── */}
-      <section className="relative overflow-hidden py-24 lg:py-32">
-
-      <SectionGlow variant="emerald" />
-
-      <div className="section-container relative z-10">
-          <div className="text-center">
-            <h2 className="text-36 sm:text-48 font-bold text-white tracking-tight">
-              Grow your sending capacity with rented profiles
-            </h2>
-          </div>
-
-          <div className="mt-10 flex flex-wrap items-center justify-center gap-2">
-            <span className="rounded-full bg-black-700/60 px-4 py-1.5 text-13 font-medium text-black-300">
-              Your own profiles
-            </span>
-            <span className="rounded-full bg-black-700/60 px-4 py-1.5 text-13 font-medium text-black-300">
-              Bring your own
-            </span>
-            <span className="rounded-full bg-gradient-brand px-4 py-1.5 text-13 font-semibold text-white">
-              Rent profiles
-            </span>
-          </div>
-
-          {/* Account pills — white cards, laid out 3 / 3 / 2 centred.
-              Sample profiles shown are illustrative personas. */}
-          <div className="mx-auto mt-12 flex max-w-5xl flex-wrap items-stretch justify-center gap-4">
-            {rentedAgents.map((agent, i) => (
-              <div
-                key={agent.name}
-                className="flex w-full items-center gap-3 rounded-full bg-white py-2 pl-2 pr-3 shadow-[0_10px_30px_rgba(0,0,0,0.35)] sm:w-[calc(50%-0.5rem)] lg:w-[calc(33.333%-0.75rem)]"
-              >
-                <Image
-                  src={agent.photo}
-                  alt={agent.name}
-                  width={88}
-                  height={88}
-                  className="h-11 w-11 shrink-0 rounded-full object-cover"
-                />
-                <div className="min-w-0 flex-1 leading-tight">
-                  <div className="truncate text-14 font-bold text-black-900">
-                    {agent.name}
-                  </div>
-                  <div className="truncate text-12 text-black-400">{agent.role}</div>
-                </div>
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-black-50 text-black-600">
-                  {i < 3 ? (
-                    <Users className="h-4.5 w-4.5" />
-                  ) : (
-                    <UserRound className="h-4.5 w-4.5" />
-                  )}
-                </span>
-              </div>
-            ))}
-          </div>
-
-          {/* Segment panel — dotted world map with profile pins + segment chips */}
-          <div className="relative mx-auto mt-12 max-w-6xl rounded-[2rem] bg-white p-3 shadow-2xl sm:p-4">
-            <div className="relative z-10 flex flex-col items-center gap-3 px-1 pt-1 lg:flex-row lg:items-start lg:justify-between">
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-12 font-semibold text-black-800 shadow-md ring-1 ring-black/5">
-                  <span className="h-2 w-2 rounded-sm bg-red-500" />
-                  California
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-12 font-semibold text-black-800 shadow-md ring-1 ring-black/5">
-                  <span className="h-2 w-2 rounded-sm bg-purple-600" />
-                  Bay Area
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-12 font-semibold text-black-800 shadow-md ring-1 ring-black/5">
-                  <span className="h-2 w-2 rounded-sm bg-sky-500" />
-                  HoReCa
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-12 font-semibold text-black-800 shadow-md ring-1 ring-black/5">
-                  <span className="h-2 w-2 rounded-sm bg-pink-500" />
-                  Procurement
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-12 font-semibold text-black-800 shadow-md ring-1 ring-black/5">
-                  <span className="h-2 w-2 rounded-sm bg-blue-600" />
-                  Business Development
-                </span>
-              </div>
-            </div>
-
-            <div
-              role="img"
-              aria-label="Rented LinkedIn profiles available across regions"
-              className="relative mt-2 aspect-[1200/350] w-full overflow-hidden rounded-3xl bg-gradient-to-b from-[#f7f6ff] via-[#eef1fe] to-[#e4ebfd]"
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/images/world-dots.svg"
-                alt=""
-                aria-hidden="true"
-                className="absolute inset-0 h-full w-full"
-              />
-              {mapPins.map((pin) => (
-                <span
-                  key={pin.name}
-                  aria-hidden="true"
-                  className="absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-full shadow-lg ring-2 ring-white transition-transform duration-300 hover:scale-110 sm:h-8 sm:w-8 lg:h-10 lg:w-10"
-                  style={{ left: pin.left, top: pin.top }}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={pin.photo} alt="" className="h-full w-full object-cover" />
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* ──────────────────────────────────────────────────────────────────── */}
       {/* 2. BUILT TO START CONVERSATIONS — JSX bento (P6 rework) */}
       {/* ──────────────────────────────────────────────────────────────────── */}
       <BentoFeatures />
@@ -408,8 +263,8 @@ export default function MarketingHomePage() {
               Your next customers are already on LinkedIn
             </h2>
             <p className="mt-4 text-17 sm:text-20 text-black-300">
-              Set up your workspace, connect or rent your first profiles, and
-              send a personalised campaign today — while every reply waits for
+              Set up your workspace, connect your first profiles, and
+              send a personalised email campaign today — while every reply waits for
               you in one place.
             </p>
             <div className="mt-8 flex flex-col items-center justify-center gap-4 sm:flex-row">

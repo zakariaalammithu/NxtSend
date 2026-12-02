@@ -20,7 +20,7 @@ is still pending.
 |---|---|
 | OAuth 2.0 (shared server, extended) | Scopes `zapier.read` + `zapier.write` only (no `.send`); resource `https://<origin>/api/integrations/zapier`; DCR-registered client; PKCE optional for confidential clients only; 10-minute refresh-token reuse grace for Zapier grants only |
 | REST API v1 (`/api/integrations/zapier/v1/*`) | 28 routes: auth/test, leads, campaigns, conversations, accounts, usage, 4 searches, 4 dropdowns, webhooks — plus a public health endpoint and the server-side emit endpoint |
-| Webhooks (REST Hooks) | 8 events, per-subscription HMAC secrets, outbox with best-effort immediate delivery + daily 06:00 cron retry (max 3 attempts, then `dead`) |
+| Webhooks (REST Hooks) | 8 events, per-subscription HMAC secrets, outbox with best-effort immediate delivery + daily 09:00 cron retry (max 3 attempts, then `dead`) |
 | Zapier CLI app (`integrations/zapier/`) | 5 polling triggers, 8 instant triggers, 12 actions, 5 searches, 4 hidden dropdown triggers; `zapier-platform-core` 18.6.0; `zapier-platform validate` exit 0; package tests 60/60 |
 | Settings UI + admin | Integration Center entry (grant-only "Connected"), detail page with live grants/endpoints/trigger-action inventory, admin panel with grants/subscriptions/delivery failures |
 
@@ -52,7 +52,7 @@ is still pending.
    `accepted` is always `null` (no data source exists — never
    fabricated).
 2. **Instant triggers are not instant-guaranteed.** Delivery is
-   best-effort immediate + retries on the **daily 06:00 cron**; a
+   best-effort immediate + retries on the **daily 09:00 cron**; a
    failed delivery may wait **up to ~24h** for its next retry.
 3. **Nothing is published or verified live.** The OAuth grant flow
    inside Zapier, one live run per trigger/action/search, REST-hook

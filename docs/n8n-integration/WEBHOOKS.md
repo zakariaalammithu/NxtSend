@@ -53,7 +53,7 @@ it lands).
 
 1. The mutation enqueues the event in the outbox.
 2. A **best-effort immediate** delivery attempt is made.
-3. On failure, the delivery waits for the **daily 06:00 cron**
+3. On failure, the delivery waits for the **daily 09:00 cron**
    retry (5m → 30m backoff, max 3 attempts, then `dead`).
 4. **A failed delivery may wait up to ~24h for its next retry.**
    Do not treat webhook triggers as instant-guaranteed delivery.

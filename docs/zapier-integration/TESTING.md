@@ -64,7 +64,7 @@ unreviewed.
 - One live run per trigger/action/search.
 - REST-hook delivery to a real `hooks.zapier.com` URL.
 - Migrations 025–027 applied to live Supabase.
-- The `zapier_webhook_retry` cron tick (daily 06:00) retrying a
+- The `zapier_webhook_retry` cron tick (daily 09:00) retrying a
   failed delivery.
 - Screenshots (see `audit-screenshots/zapier-integration/README.md`).
 - The `GET /v1/usage` response shape was not mapped to an output

@@ -51,7 +51,7 @@ New n8n tests mirror the Zapier tests in the same file:
 | Live smoke test against a deployed site (health, key create/list/revoke, auth/test, one webhook delivery) | Needs a deployed site + live Supabase + migrations 028/029 applied |
 | **Local-n8n load test** | **PENDING — no Docker in this environment.** The node has not been loaded into a real n8n instance anywhere in this work. Do not claim it loads until someone runs it in n8n. |
 | One live run per node operation (trigger/action/search) | Needs the published-or-local node + a real n8n instance |
-| Cron retry tick (failed delivery → retry → dead) | Needs a live outbox + the daily 06:00 cron |
+| Cron retry tick (failed delivery → retry → dead) | Needs a live outbox + the daily 09:00 cron |
 | OAuth grant flow inside n8n | Needs Worker B's extension + a real n8n instance |
 
 ## Smoke test (run after deploy)

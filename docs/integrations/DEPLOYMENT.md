@@ -33,7 +33,7 @@ current without re-checking.
 ## 1. Platform
 
 - **Hosting:** Vercel (Next.js App Router). `vercel.json` defines a
-  single cron: `0 6 * * *` → `/api/jobs/run`. No other crons.
+  single cron: `0 9 * * *` → `/api/jobs/run`. No other crons.
 - **Database:** Supabase (Postgres + Auth + RLS). Migrations live in
   `supabase/migrations/`.
 - **Repo:** `zakariaalammithu/NxtSend`, branch `main`. Base commit for
@@ -100,7 +100,7 @@ numbering gap, not a missing feature anyone has described.
 
 | Schedule | Endpoint | Does |
 | --- | --- | --- |
-| Daily `0 6 * * *` (06:00) | `POST/GET /api/jobs/run` (Bearer `CRON_SECRET`) | Background jobs, including webhook outbox retries (a failed delivery can therefore wait up to ~24h for its next retry — see [WEBHOOK_DOCUMENTATION.md](./WEBHOOK_DOCUMENTATION.md)) |
+| Daily `0 9 * * *` (09:00) | `POST/GET /api/jobs/run` (Bearer `CRON_SECRET`) | Background jobs, including webhook outbox retries (a failed delivery can therefore wait up to ~24h for its next retry — see [WEBHOOK_DOCUMENTATION.md](./WEBHOOK_DOCUMENTATION.md)) |
 
 No other crons exist. The worker refuses to run while `CRON_SECRET`
 is unset.

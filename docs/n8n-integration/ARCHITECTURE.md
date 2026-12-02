@@ -25,7 +25,7 @@ events to a Trigger node's webhook URL.
 | API-key management | `GET/POST/DELETE /api/integrations/n8n/api-keys` (session auth) | **LANDED** — Worker A (migration 028, `nxtsend_api_keys`) |
 | Webhook subscribe/unsubscribe/subscriptions | `/api/integrations/n8n/webhooks/*` + session `GET /api/integrations/n8n/subscriptions` | **LANDED** — Worker B |
 | OAuth 2.0 extension | Shared server `src/lib/muse-connector/oauth/*`; scopes `n8n.read` / `n8n.write`; resource `/api/integrations/n8n`; grants-by-origin `n8n` branch; 10-min refresh grace for n8n + Zapier | **LANDED** — Worker B |
-| Webhook outbox + cron retry | Shared webhook tables with `platform` discriminator (migration 029, written not applied) + jobs worker (`/api/jobs/run`, daily 06:00) | **LANDED (code) / NOT APPLIED (migration 029)** — Worker B |
+| Webhook outbox + cron retry | Shared webhook tables with `platform` discriminator (migration 029, written not applied) + jobs worker (`/api/jobs/run`, daily 09:00) | **LANDED (code) / NOT APPLIED (migration 029)** — Worker B |
 | Community node + templates | `integrations/n8n-nodes-nxtsend/` (v0.1.0), 12 templates in `workflows/` | **LANDED** — Worker C: credentials + properties + shared constants + main node + Trigger node + 5 test suites (126 tests, all passing) + 12 templates; package `npm run build` passes |
 | Settings UI | `src/lib/integrations-center/registry.ts` (`n8n` entry), `status.ts` (n8n case), `verify.ts` (n8n case), detail page `N8nLivePanels` + API-key section | **Implemented** (this work) |
 | Admin | `src/app/api/admin/n8n/route.ts`, `src/app/(admin)/admin/integrations/n8n/page.tsx`, health check in `getSystemHealth()`, nav entry | **Implemented** (this work) |
@@ -51,7 +51,7 @@ events to a Trigger node's webhook URL.
 2. The event is written to the outbox; a best-effort immediate
    delivery attempt is made to each active subscription's
    `target_url`.
-3. On failure the delivery stays in the outbox; the daily 06:00
+3. On failure the delivery stays in the outbox; the daily 09:00
    cron retries with 5m → 30m backoff, max 3 attempts, then the
    delivery is `dead`. A 410 from n8n deactivates the subscription.
 

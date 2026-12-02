@@ -57,7 +57,7 @@
 ## Webhooks
 
 - **Deliveries are late or missing:** the immediate attempt is
-  best-effort; failed deliveries retry on the daily 06:00 cron
+  best-effort; failed deliveries retry on the daily 09:00 cron
   (5m → 30m backoff, max 3 attempts, then dead) — a failed
   delivery may wait up to ~24h for its next retry. Check n8n's
   Executions and the admin n8n panel for delivery failures. A

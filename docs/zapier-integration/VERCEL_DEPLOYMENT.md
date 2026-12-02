@@ -52,12 +52,12 @@ on them.
 
 ## Cron
 
-`vercel.json` already registers a daily cron (`0 6 * * *` →
+`vercel.json` already registers a daily cron (`0 9 * * *` →
 `/api/jobs/run`), which runs the `zapier_webhook_retry` job among
 others. No new cron entry is needed. The route is gated by
 `CRON_SECRET` and refuses to run while the secret is unset. More
 frequent retries need a Vercel Pro plan (and a code change to the
-retry schedule — the 06:00 daily tick is why a failed delivery may
+retry schedule — the 09:00 daily tick is why a failed delivery may
 wait up to ~24h; do not promise faster retries without changing it).
 
 ## What the deploy does NOT do

@@ -29,7 +29,7 @@ webhook URL on each event.
 **Latency honesty — read this before building time-sensitive
 workflows.** The mutation enqueues the event and a best-effort
 immediate delivery attempt is made. If it fails, retries run on
-the **daily 06:00 cron** (5m → 30m backoff, max 3 attempts, then
+the **daily 09:00 cron** (5m → 30m backoff, max 3 attempts, then
 `dead`). **A failed delivery may wait up to ~24h for its next
 retry.** Webhook triggers are therefore *near-real-time on the
 happy path, up to a day late on the failure path*. Do not build

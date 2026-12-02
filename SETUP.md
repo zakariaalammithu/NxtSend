@@ -484,7 +484,7 @@ server-side and **shown once** — store it in your receiver.
   jobs worker. Zapier catch hooks can't verify signatures — treat the
   URL itself as a secret there; n8n can verify via a Code node.
 
-**Jobs:** `vercel.json` registers a daily cron (`0 6 * * *`) against
+**Jobs:** `vercel.json` registers a daily cron (`0 9 * * *`, 09:00 UTC) against
 `/api/jobs/run`. Set `CRON_SECRET` in Vercel — Cron then authenticates
 automatically with a Bearer header. Job types: `usage_rollup` (real —
 monthly per-workspace usage into `usage_records`, over-limit metrics

@@ -49,7 +49,7 @@ Payloads are the server envelope `{id, type, created_at,
 workspace_id, data}`; `id` is the stable event id for dedup.
 Delivery: the mutation enqueues and a best-effort immediate attempt
 is made; failures retry via the `zapier_webhook_retry` job on the
-**daily 06:00 cron** (exponential backoff, max 3 attempts, then
+**daily 09:00 cron** (exponential backoff, max 3 attempts, then
 dead) — so a failed delivery may wait **up to ~24h** for its next
 retry. **Do not claim instant guaranteed delivery.** A 410 from
 Zapier deactivates the subscription. Zapier does **not** verify the

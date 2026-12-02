@@ -84,7 +84,7 @@ npx zapier-platform push
   panel.
 - Test one instant trigger end-to-end against a real
   `hooks.zapier.com` URL and confirm the delivery lands.
-- Confirm a failed delivery retries on the next 06:00 cron tick.
+- Confirm a failed delivery retries on the next 09:00 cron tick.
 
 ## 7. Publish (NOT claimed)
 

@@ -243,7 +243,7 @@ the display layer rewrites that message. See
   except the enrichment/verification/Category J adapters, whose configs
   also name an env var (e.g. `APOLLO_API_KEY`, `GETLEADS_API_KEY`) as
   the seeding source. See [PROVIDER_SETUP.md](./PROVIDER_SETUP.md).
-- `vercel.json`: single cron `0 6 * * *` → `/api/jobs/run`. No other crons.
+- `vercel.json`: single cron `0 9 * * *` → `/api/jobs/run`. No other crons.
 
 ## 7. Migrations (022–038 requested; what actually exists)
 

@@ -21,7 +21,7 @@ Zapier editor / Zaps ──OAuth 2.0──▶ NxtSend OAuth server (/api/muse/oa
         │  REST Hooks (subscribe/unsubscribe)
         ▼
 NxtSend mutations ──▶ outbox ──▶ POST https://hooks.zapier.com/hooks/catch/…
-                     (immediate best-effort + daily 06:00 cron retry)
+                     (immediate best-effort + daily 09:00 cron retry)
 ```
 
 ## Components
@@ -37,7 +37,7 @@ NxtSend mutations ──▶ outbox ──▶ POST https://hooks.zapier.com/hooks
 | Emit path | `src/lib/integrations/zapier/emit.ts`, `client.ts` | Server-side emit from Zapier API mutations + Stripe webhook + dashboard reply route; browser notifier posts dashboard mutations to `POST /api/integrations/zapier/emit` (session-auth). |
 | Audit | `src/lib/integrations/zapier/audit.ts` | `zapier.*` audit actions (lead_created, lead_updated, leads_imported, campaign_created/updated/status_changed, leads_enrolled, lead_removed_from_campaign, reply_sent, webhook_subscribed/unsubscribed). OAuth-server events keep `MUSE_OAUTH_*` names. |
 | Routes | `src/app/api/integrations/zapier/` | 28 route files: `health`, `emit`, `v1/*` (26). Plus the protected-resource metadata route `src/app/.well-known/oauth-protected-resource/api/integrations/zapier/route.ts` — 29 Zapier route files in total, all present in the production build output. (An earlier brief said 30; the verified count is 29.) |
-| Jobs | `src/lib/jobs/` (`zapier_webhook_retry`) | Retries due failed deliveries; runs on the daily 06:00 cron (`vercel.json`: `0 6 * * *` → `/api/jobs/run`). |
+| Jobs | `src/lib/jobs/` (`zapier_webhook_retry`) | Retries due failed deliveries; runs on the daily 09:00 cron (`vercel.json`: `0 9 * * *` → `/api/jobs/run`). |
 | Migrations | `supabase/migrations/025–027` | 025: webhook tables; 026: `code_challenge` nullable; 027: `leads.updated_at` + trigger. |
 | CLI app | `integrations/zapier/` | Platform CLI app (plain JS + JSDoc, `zapier-platform-core` 18.6.0, Node ≥ 20). `index.js` wires auth, 13 polling+hidden triggers, 8 instant triggers, 12 creates, 5 searches, 2 search-or-creates. |
 | Settings UI | `src/lib/integrations-center/` (registry, status, verify), `src/app/(dashboard)/dashboard/integrations/[id]/page.tsx` (ZapierLivePanels) | Registry entry `zapier` (kind `adapter`); status is grant-only "Connected"; detail page has a separate REST panel (not the MCP-specific `ConnectorLivePanels`). |
@@ -69,7 +69,7 @@ NxtSend mutations ──▶ outbox ──▶ POST https://hooks.zapier.com/hooks
 3. Failure → stays in the outbox; the `zapier_webhook_retry` job
    retries with 5m → 30m backoff, max 3 attempts, then `dead`
    (dead-letter rows are kept for inspection). The job runs on the
-   daily 06:00 cron, so a failed delivery may wait up to ~24h.
+   daily 09:00 cron, so a failed delivery may wait up to ~24h.
 4. A 410 from Zapier deactivates the subscription (the Zap is gone).
    Stale subscriptions (inactive > 30 days) are removed by the job.
 

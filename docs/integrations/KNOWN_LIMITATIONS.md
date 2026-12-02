@@ -77,7 +77,7 @@ verified and, eventually, fixed.
   instance gets a fresh budget. It is a brake against runaway loops,
   not a guaranteed quota.
 - Webhook retry may wait **up to ~24 hours**: the outbox retries at
-  most 3 times (backoff 5m → 30m) and the daily 06:00 cron is the
+  most 3 times (backoff 5m → 30m) and the daily 09:00 cron is the
   other retry path. Delivery is eventually-consistent, not real-time.
 
 ## 8. Provider-blocked (cannot be connected)

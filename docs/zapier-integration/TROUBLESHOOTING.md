@@ -31,7 +31,7 @@
 | Symptom | Meaning / fix |
 |---|---|
 | Instant trigger never fires | Check the subscription exists (admin Zapier panel → Active webhook subscriptions) and the Zap is on. `conversation.reply_created` fires only for dashboard + Zapier replies — MCP-tool and scheduled-reply sends do not emit yet. |
-| Deliveries are late | The immediate attempt is best-effort; failed deliveries retry on the **daily 06:00 cron** (5m → 30m backoff, max 3 attempts, then dead) — a failed delivery may wait up to ~24h for its next retry. Check Zapier Task History and the admin Zapier panel (Recent failed / dead deliveries) for the last error. |
+| Deliveries are late | The immediate attempt is best-effort; failed deliveries retry on the **daily 09:00 cron** (5m → 30m backoff, max 3 attempts, then dead) — a failed delivery may wait up to ~24h for its next retry. Check Zapier Task History and the admin Zapier panel (Recent failed / dead deliveries) for the last error. |
 | Deliveries show `dead` | Retries exhausted (3 attempts). Inspect the last error in the admin panel; fix the cause (usually the Zap was deleted or the hook URL is wrong), then re-trigger the event — dead deliveries are kept for inspection, not auto-retried. |
 | Subscription deactivated after a 410 | Zapier returned 410 — the Zap is gone. Re-enable the Zap in Zapier; a new subscription is created on the next trigger setup. |
 | Signature verification fails in a custom receiver | The scheme is `X-NxtSend-Signature: t=<ts>,v1=<hex>` + `X-NxtSend-Timestamp` (HMAC-SHA256, 5-min tolerance). Note: Zapier itself does **not** document verifying these headers — do not expect Zapier's Catch Hook to check them. |

@@ -53,7 +53,7 @@ the mutation) and a best-effort **immediate** attempt is made with
 an 8s timeout. Failures stay in the outbox for the
 `zapier_webhook_retry` job (exponential backoff 5m → 30m, max 3
 attempts, then `dead` — dead-letter rows are kept for inspection).
-The job runs on the **daily 06:00 cron**, so a failed delivery may
+The job runs on the **daily 09:00 cron**, so a failed delivery may
 wait **up to ~24h** for its next retry. **Do not claim instant
 guaranteed delivery.** A 410 from Zapier deactivates the
 subscription (the Zap is gone). Stale subscriptions (inactive > 30

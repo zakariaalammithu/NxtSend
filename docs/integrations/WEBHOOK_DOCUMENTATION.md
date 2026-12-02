@@ -83,7 +83,7 @@ from memory.)
   the outbox attempts delivery to each matching subscription right away.
 - **Retry on failure:** a failed delivery is retried with backoff
   **5 minutes → 30 minutes, max 3 attempts** (`DELIVERY_MAX_ATTEMPTS = 3`).
-- **Daily cron retry:** the `0 6 * * *` cron (`/api/jobs/run`) also
+- **Daily cron retry:** the `0 9 * * *` cron (`/api/jobs/run`) also
   processes the outbox. A delivery that fails just after a cron run
   can therefore wait **up to ~24 hours** before its next retry.
   Treat webhook delivery as eventually-consistent, not real-time.

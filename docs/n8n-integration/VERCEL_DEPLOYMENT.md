@@ -8,7 +8,7 @@
 | `N8N_API_BASE_URL` | No | Public origin advertised in the RFC 9728 protected-resource metadata (`/.well-known/oauth-protected-resource/api/integrations/n8n`). Only set when the n8n surface lives somewhere other than `NEXT_PUBLIC_APP_URL`. |
 | `TOKEN_ENCRYPTION_KEY` | Yes (for OAuth) | AES-256 key (base64 of 32 bytes; `openssl rand -base64 32`) reused to sign the authorize-state token. Without it the authorize endpoint returns 503. Shared with Gmail/Outlook and Muse.ai. |
 | `NEXT_PUBLIC_APP_URL` | Yes | Fallback public origin. Precedence: `N8N_API_BASE_URL` → `NEXT_PUBLIC_APP_URL` → request origin. |
-| `CRON_SECRET` | Yes (for retries) | Protects `/api/jobs/run`; the daily 06:00 cron retries failed webhook deliveries. Already required for Zapier. |
+| `CRON_SECRET` | Yes (for retries) | Protects `/api/jobs/run`; the daily 09:00 cron retries failed webhook deliveries. Already required for Zapier. |
 
 **Deliberately absent:** `N8N_API_KEY` (user keys are generated
 in-app, never in env — and NxtSend API keys ≠ n8n instance
@@ -49,7 +49,7 @@ sections report their fetch errors honestly.
 - [ ] `NEXT_PUBLIC_APP_URL` set to the production origin.
 - [ ] `N8N_INTEGRATION_ENABLED` left unset (enabled) unless the
       surface should be off.
-- [ ] `CRON_SECRET` set and the daily 06:00 cron registered
+- [ ] `CRON_SECRET` set and the daily 09:00 cron registered
       (verify: a failed webhook delivery is retried).
 - [ ] `npm test` passes and `npm run build` succeeds (see
       [TESTING.md](TESTING.md)).

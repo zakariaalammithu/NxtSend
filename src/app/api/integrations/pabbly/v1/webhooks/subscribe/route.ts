@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { withRestRoute, readRestJsonBody } from "@/lib/integrations/rest/route-helpers";
+import { subscribeWebhookSchema } from "@/lib/validation";
 import { PABBLY_PLATFORM } from "@/lib/integrations/rest/config";
 import { restSubscribeWebhook } from "@/lib/integrations/rest/api";
 
@@ -15,5 +16,5 @@ export const runtime = "nodejs";
 export async function POST(req: Request) {
   const body = await readRestJsonBody(req);
   if (!body) return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  return withRestRoute(req, PABBLY_PLATFORM, "write", (ctx, deps) => restSubscribeWebhook(ctx, deps, body));
+  return withRestRoute(req, PABBLY_PLATFORM, "write", (ctx, deps) => restSubscribeWebhook(ctx, deps, body), { body, bodySchema: subscribeWebhookSchema });
 }

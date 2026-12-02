@@ -62,12 +62,13 @@ describe("/api/email/suppressions (demo guard path)", () => {
     expect(list.entries).toEqual([]);
   });
 
-  it("POST with an unknown reason falls back to `manual block` (closed vocabulary)", async () => {
+  it("POST with an unknown reason → 400 (closed vocabulary; SEC-07 rejects instead of silently falling back to `manual block`)", async () => {
     const res = await POST(
       req("POST", BASE, { email: "a@example.com", reason: "because I said so" })
     );
-    expect(res.status).toBe(201);
-    expect((await res.json()).entry.reason).toBe("manual block");
+    expect(res.status).toBe(400);
+    const list = await (await GET(req("GET", BASE))).json();
+    expect(list.entries).toEqual([]);
   });
 
   it("GET ?q= filters server-side", async () => {

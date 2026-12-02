@@ -13,13 +13,16 @@ import {
   validateWebhookUrl,
   type WebhookConfig,
 } from "@/lib/webhooks/config";
-import { WEBHOOK_EVENT_TYPES, isWebhookEventType } from "@/lib/webhooks/events";
+import { WEBHOOK_EVENT_TYPES, type WebhookEventType } from "@/lib/webhooks/events";
 import {
   getWorkspaceWebhookConfig,
   saveWorkspaceWebhookConfig,
   createSupabaseWebhookStore,
 } from "@/lib/webhooks/store";
+import { TokenVaultError } from "@/lib/oauth/crypto";
 import { getDemoWebhookStore } from "@/lib/webhooks/dispatch";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { webhookConfigSchema } from "@/lib/validation/schemas";
 
 /**
  * GET  /api/webhooks/config — state + public config + recent deliveries.
@@ -77,20 +80,23 @@ export async function POST(req: Request) {
   if ("response" in resolved) return resolved.response;
   const { caller } = resolved;
 
-  let body: { url?: unknown; events?: unknown; enabled?: unknown };
-  try {
-    body = (await req.json()) as typeof body;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
+  // SEC-07: `{url, events?, enabled?}` is validated before the
+  // config is saved — the URL shape is still checked by
+  // validateWebhookUrl below (its specific message is preserved),
+  // and unknown event types are rejected by the schema instead of
+  // silently dropped. The 256 KiB cap applies.
+  const parsedBody = await readValidatedJsonBody(req, webhookConfigSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
-  const urlCheck = validateWebhookUrl(typeof body.url === "string" ? body.url : "");
+  const urlCheck = validateWebhookUrl(body.url);
   if (!urlCheck.ok) {
     return NextResponse.json({ error: urlCheck.error }, { status: 400 });
   }
-  const events = Array.isArray(body.events)
-    ? body.events.filter(isWebhookEventType)
-    : [...WEBHOOK_EVENT_TYPES];
+  // The shim's z.enum widens to `string`; the schema already
+  // proved every event is one of the legacy six, so the narrowing
+  // is safe.
+  const events = (body.events ?? [...WEBHOOK_EVENT_TYPES]) as WebhookEventType[];
   const enabled = body.enabled !== false;
 
   if (caller.mode === "demo") {
@@ -122,7 +128,25 @@ export async function POST(req: Request) {
   const existing = await getWorkspaceWebhookConfig(admin, caller.workspaceId);
   const secret = existing?.secret ?? generateSecret();
   const config: WebhookConfig = { url: urlCheck.url, secret, events, enabled };
-  await saveWorkspaceWebhookConfig(admin, caller.workspaceId, config);
+  // SEC-06: the secret is encrypted at rest on save. When the vault
+  // key (TOKEN_ENCRYPTION_KEY) is not configured the save throws
+  // TokenVaultError — that is a 503 (server misconfiguration), never
+  // a silent plaintext save and never a 500.
+  try {
+    await saveWorkspaceWebhookConfig(admin, caller.workspaceId, config);
+  } catch (err) {
+    if (err instanceof TokenVaultError) {
+      return NextResponse.json(
+        {
+          error:
+            "The webhook secret cannot be stored securely: TOKEN_ENCRYPTION_KEY is not configured on the server. Configure it and retry — the config was not saved.",
+          code: "vault_not_configured",
+        },
+        { status: 503 }
+      );
+    }
+    throw err;
+  }
   return NextResponse.json({
     state: getWebhookState(config),
     config: publicWebhookConfig(config),

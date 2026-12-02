@@ -10,6 +10,8 @@
 
 import { NextResponse } from "next/server";
 import { resolveNotificationStore } from "../route";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { notificationReadSchema } from "@/lib/validation/schemas";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,12 +20,11 @@ export async function POST(req: Request) {
   const resolved = await resolveNotificationStore();
   if (!resolved.ok) return resolved.response;
 
-  let body: { id?: unknown; all?: unknown };
-  try {
-    body = (await req.json()) as { id?: unknown; all?: unknown };
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
+  // SEC-07: `{id?} | {all: true}` is validated before the store
+  // call (256 KiB cap); the "provide id or all" check below stays.
+  const parsedBody = await readValidatedJsonBody(req, notificationReadSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
   try {
     if (body.all === true) {

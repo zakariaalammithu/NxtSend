@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { withRestRoute, readRestJsonBody } from "@/lib/integrations/rest/route-helpers";
+import { leadPatchSchema } from "@/lib/validation";
 import { ALBATO_PLATFORM } from "@/lib/integrations/rest/config";
 import { restDeleteLead, restGetLead, restUpdateLead } from "@/lib/integrations/rest/api";
 
@@ -15,7 +16,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 export async function PATCH(req: Request, { params }: { params: { id: string } }) {
   const body = await readRestJsonBody(req);
   if (!body) return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  return withRestRoute(req, ALBATO_PLATFORM, "write", (ctx, deps) => restUpdateLead(ctx, deps, params.id, body));
+  return withRestRoute(req, ALBATO_PLATFORM, "write", (ctx, deps) => restUpdateLead(ctx, deps, params.id, body), { body, bodySchema: leadPatchSchema });
 }
 
 /**

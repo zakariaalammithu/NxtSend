@@ -1,9 +1,10 @@
 import {
   hubErrorResponse,
   hubJson,
-  readJsonBody,
   resolveHubGate,
 } from "@/lib/integration-hub/route-helpers";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { looseObjectSchema } from "@/lib/validation/schemas";
 import {
   createHubCredential,
   listHubCredentials,
@@ -34,12 +35,15 @@ export async function GET(_req: Request, { params }: Params) {
 export async function POST(req: Request, { params }: Params) {
   const gate = await resolveHubGate();
   if (!gate.ok) return gate.response;
+  // SEC-07: transport gate (256 KiB cap + "must be a JSON object"). The field rules live in the Hub validate* function downstream.
+  const parsedBody = await readValidatedJsonBody(req, looseObjectSchema);
+  if (!parsedBody.ok) return parsedBody.response;
   try {
     const credential = await createHubCredential(
       gate.mode,
       gate.actor,
       params.slug,
-      await readJsonBody(req)
+      parsedBody.data
     );
     return hubJson({ credential }, { status: 201, noStore: true });
   } catch (err) {

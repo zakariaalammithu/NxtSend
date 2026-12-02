@@ -19,21 +19,22 @@ import { NextResponse } from "next/server";
 import { resolveCenterContext } from "@/lib/integrations-center/server";
 import { isValidEmailAddress } from "@/lib/data/inbox";
 import { normalizeEmail } from "@/lib/email/suppression";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { suppressionAddSchema } from "@/lib/validation/schemas";
 import {
   createDemoSuppressionStore,
   createSupabaseSuppressionStore,
-  MANUAL_SUPPRESSION_REASONS,
   type SuppressionStore,
 } from "@/lib/email/suppression-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-async function resolveStore(): Promise<
+async function resolveStore(forWrite = false): Promise<
   | { ok: true; store: SuppressionStore; workspaceId: string; mode: string }
   | { ok: false; response: NextResponse }
 > {
-  const ctx = await resolveCenterContext();
+  const ctx = await resolveCenterContext({ forWrite });
   if (!ctx.ok) return { ok: false, response: ctx.response };
   if (ctx.mode === "demo") {
     return {
@@ -77,24 +78,16 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const resolved = await resolveStore();
+  const resolved = await resolveStore(true);
   if (!resolved.ok) return resolved.response;
-  const body = (await req.json().catch(() => ({}))) as {
-    email?: unknown;
-    reason?: unknown;
-  };
-  const email = typeof body.email === "string" ? normalizeEmail(body.email) : "";
-  if (!email || !isValidEmailAddress(email)) {
-    return NextResponse.json(
-      { error: "A valid email address is required." },
-      { status: 400 }
-    );
-  }
-  const reason =
-    typeof body.reason === "string" &&
-    (MANUAL_SUPPRESSION_REASONS as readonly string[]).includes(body.reason)
-      ? body.reason
-      : "manual block";
+  // SEC-07: `{email, reason?}` is validated before the add (an
+  // unknown reason is 400 instead of silently becoming
+  // "manual block"). The email is trimmed + lowercased here (the
+  // shim has no `.trim()`).
+  const parsedBody = await readValidatedJsonBody(req, suppressionAddSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const email = parsedBody.data.email.trim().toLowerCase();
+  const reason = parsedBody.data.reason ?? "manual block";
   try {
     const { entry, created } = await resolved.store.add(
       resolved.workspaceId,
@@ -111,7 +104,7 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const resolved = await resolveStore();
+  const resolved = await resolveStore(true);
   if (!resolved.ok) return resolved.response;
   const fromQuery = new URL(req.url).searchParams.get("email");
   const body = (await req.json().catch(() => ({}))) as { email?: unknown };

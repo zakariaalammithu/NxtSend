@@ -35,6 +35,10 @@ const PLACEHOLDER_VALUE = [
 const db = vi.hoisted(() => ({
   users: [] as Array<{ id: string; email: string }>,
   superAdmins: [] as Array<{ id: string }>,
+  // SEC-20: prior ADMIN_BOOTSTRAP audit rows (the "bootstrap consumed"
+  // marker). Empty by default; a test seeds one row to simulate a
+  // bootstrap that already happened.
+  priorBootstrap: [] as Array<{ id: string }>,
   updates: [] as Array<{ table: string; payload: Record<string, unknown>; eq: [string, unknown] }>,
   inserts: [] as Array<{ table: string; payload: Record<string, unknown> }>,
   listUsersError: false,
@@ -52,7 +56,23 @@ vi.mock("@supabase/supabase-js", () => ({
     },
     from: (table: string) => ({
       select: () => ({
-        eq: async () => ({ data: db.superAdmins, error: null }),
+        // The profiles super-admin check awaits eq() directly; the
+        // SEC-20 audit_logs consumed-marker check chains .limit(1)
+        // after eq(). The returned object is thenable (awaitable)
+        // AND chainable, and table-aware: audit_logs reads the
+        // prior-bootstrap fixture, profiles reads superAdmins.
+        eq: () => {
+          const data = table === "audit_logs" ? db.priorBootstrap : db.superAdmins;
+          const result = { data, error: null };
+          return {
+            ...result,
+            limit: async () => ({ data, error: null }),
+            then: (
+              resolve: (value: typeof result) => void,
+              reject?: (reason: unknown) => void
+            ) => Promise.resolve(result).then(resolve, reject),
+          };
+        },
       }),
       update: (payload: Record<string, unknown>) => ({
         eq: async (column: string, value: unknown) => {
@@ -96,6 +116,7 @@ beforeEach(() => {
     { id: "user-other", email: "someone@example.com" },
   ];
   db.superAdmins = [];
+  db.priorBootstrap = [];
   db.updates = [];
   db.inserts = [];
   db.listUsersError = false;
@@ -225,6 +246,17 @@ describe("/api/admin/bootstrap — promotion", () => {
     const res = await POST(req({ secret: GOOD_VALUE, email: "not-an-email" }));
     expect(res.status).toBe(400);
     expect(db.updates).toEqual([]);
+  });
+
+  it("SEC-20: a prior ADMIN_BOOTSTRAP audit row blocks re-minting even when no super_admin remains", async () => {
+    // The only super_admin was deleted/demoted (superAdmins empty),
+    // but the audit marker survives — bootstrap must still refuse.
+    db.superAdmins = [];
+    db.priorBootstrap = [{ id: "audit-bootstrap-1" }];
+    const res = await POST(req({ secret: GOOD_VALUE, email: "someone@example.com" }));
+    expect(res.status).toBe(403);
+    expect(db.updates).toEqual([]);
+    expect(db.inserts).toEqual([]);
   });
 
   it("a super_admin already exists → 403, no second promotion", async () => {

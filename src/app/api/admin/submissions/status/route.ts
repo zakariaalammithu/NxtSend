@@ -4,6 +4,8 @@ import {
   resolveAdminGate,
   setSubmissionStatus,
 } from "@/lib/admin/platform-server";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { submissionStatusSchema } from "@/lib/validation/schemas";
 
 export const dynamic = "force-dynamic";
 
@@ -15,24 +17,20 @@ export async function POST(request: NextRequest) {
   const gate = await resolveAdminGate();
   if ("response" in gate) return gate.response;
 
-  let body: { id?: unknown; status?: unknown };
-  try {
-    body = (await request.json()) as { id?: unknown; status?: unknown };
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
+  // SEC-07: `{id, status}` is validated before the update — a
+  // missing id or any status other than read/unread is 400, and the
+  // 256 KiB cap applies.
+  const parsedBody = await readValidatedJsonBody(request, submissionStatusSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
-  if (typeof body.id !== "string" || body.id.length === 0) {
-    return NextResponse.json({ error: "id is required" }, { status: 400 });
-  }
-  if (body.status !== "read" && body.status !== "unread") {
-    return NextResponse.json(
-      { error: 'status must be "read" or "unread"' },
-      { status: 400 }
-    );
-  }
-
-  const updated = await setSubmissionStatus(gate.mode, body.id, body.status);
+  const updated = await setSubmissionStatus(
+    gate.mode,
+    body.id,
+    // The shim's z.enum widens to `string`; the schema already
+    // proved this is "read" | "unread", so the narrowing is safe.
+    body.status as "read" | "unread"
+  );
   if (!updated) {
     return NextResponse.json({ error: "Submission not found" }, { status: 404 });
   }

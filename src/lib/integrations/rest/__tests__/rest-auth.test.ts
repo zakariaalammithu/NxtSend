@@ -380,3 +380,52 @@ describe("provider disable kill-switch (migration 038)", () => {
     if (!res.ok) expect(res.error.status).toBe(401);
   });
 });
+
+/**
+ * SEC-04: a suspended account's token is refused (403) even though
+ * the token itself is still cryptographically valid. The check runs
+ * through the injected service-role client (deps.admin); without
+ * one the check is skipped (test-only path — production routes
+ * always supply it).
+ */
+describe("resolveRestContext — suspension (SEC-04)", () => {
+  function fakeAdmin(status: string) {
+    return {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: { status } }),
+          }),
+        }),
+      }),
+    } as unknown as SupabaseClient;
+  }
+
+  it("suspended user → 403 account_suspended", async () => {
+    const { store, access } = await platformToken("n8n");
+    const res = await resolveRestContext(apiRequest("n8n", access), N8N_PLATFORM, "read", {
+      store,
+      mode: "supabase",
+      now: NOW,
+      rateLimiter: freshLimiter(),
+      admin: fakeAdmin("suspended"),
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.status).toBe(403);
+      expect(res.error.body).toMatchObject({ code: "account_suspended" });
+    }
+  });
+
+  it("active user → resolves normally", async () => {
+    const { store, access } = await platformToken("n8n");
+    const res = await resolveRestContext(apiRequest("n8n", access), N8N_PLATFORM, "read", {
+      store,
+      mode: "supabase",
+      now: NOW,
+      rateLimiter: freshLimiter(),
+      admin: fakeAdmin("active"),
+    });
+    expect(res.ok).toBe(true);
+  });
+});

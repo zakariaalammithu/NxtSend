@@ -18,6 +18,8 @@ import {
   dkimSelectorsFromDomain,
   type ResendDomainInfo,
 } from "@/lib/email/domains";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { emailAuthCheckSchema } from "@/lib/validation/schemas";
 
 /**
  * POST /api/email-auth/check  { domain?: string }
@@ -43,7 +45,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
-  const ctx = await resolveCenterContext();
+  const ctx = await resolveCenterContext({ forWrite: true });
   if (!ctx.ok) return ctx.response;
 
   if (ctx.mode !== "demo" && !isWorkspaceAdminRole(ctx.workspaceRole)) {
@@ -56,16 +58,17 @@ export async function POST(req: Request) {
     );
   }
 
+  // SEC-07: the optional JSON body `{domain?}` is validated when
+  // present (256 KiB cap); the body may be empty (allowEmpty) — the
+  // default domain from EMAIL_FROM is used then, as before. A
+  // malformed body is now 400 instead of silently ignored.
   let requested: string | undefined;
-  try {
-    const body = (await req.json().catch(() => ({}))) as {
-      domain?: unknown;
-    };
-    if (typeof body.domain === "string" && body.domain.trim()) {
-      requested = body.domain;
-    }
-  } catch {
-    // Body is optional — fall through to the default domain.
+  const parsedBody = await readValidatedJsonBody(req, emailAuthCheckSchema, {
+    allowEmpty: true,
+  });
+  if (!parsedBody.ok) return parsedBody.response;
+  if (typeof parsedBody.data.domain === "string" && parsedBody.data.domain.trim()) {
+    requested = parsedBody.data.domain;
   }
 
   const env = process.env as Record<string, string | undefined>;

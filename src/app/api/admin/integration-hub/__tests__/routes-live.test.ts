@@ -30,6 +30,12 @@ vi.mock("@/lib/admin/platform-server", () => ({
   resolveAdminGate: async () => harness.gate,
 }));
 
+// SEC-07: the Hub routes validate bodies through @/lib/validation,
+// which is built on the repo's zod COMPAT shim (tsconfig maps "zod"
+// to src/lib/compat/zod.ts — what the Next.js app runs). Vitest
+// carries the same alias in vitest.config.ts, so no per-file mock
+// of "zod" is needed here.
+
 vi.mock("@/lib/supabase/server", () => ({
   createAdminClient: () => harness.fake,
   createServerClient: () => null,

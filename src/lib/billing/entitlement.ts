@@ -12,9 +12,17 @@
  * The rule (explicit, tested — see __tests__/entitlement.test.ts):
  *
  *   - No subscription row, or a row with no plan yet (a Stripe
- *     customer created by an abandoned checkout): the caller's
- *     fallback applies (historically `workspaces.plan`, then "free").
- *     Basis: "stored_plan".
+ *     customer created by an abandoned checkout): the workspace is
+ *     on the Free plan. Basis: "stored_plan".
+ *     (SEC-01: the historical `workspaces.plan` fallback was removed.
+ *     `workspaces.plan` is client-writable through PostgREST — the
+ *     owner UPDATE policy constrained only owner_id — so trusting it
+ *     as an entitlement source let any workspace owner self-upgrade
+ *     to `agency` by PATCHing their own row. The column is still
+ *     written by the admin plan route / Stripe webhook (service
+ *     role), but it is NEVER read as an entitlement source anymore.
+ *     Migration 039 pins it with WITH CHECK (plan = OLD.plan) so
+ *     even the stored value cannot be changed from the browser.)
  *   - A stored FREE plan grants the Free plan. Basis: "stored_plan".
  *   - Stored PAID plan + status "active" or "trialing": the paid plan
  *     applies — UNLESS the stored period has already ended, which
@@ -77,8 +85,12 @@ function periodHasEnded(periodEnd: string | null, now: Date): boolean {
 /**
  * Resolves the effective entitlement from a subscription row.
  * `fallbackPlan` is used only when the row carries no plan of its own
- * (no row at all, or a customer-only row) — preserving the historical
- * `workspaces.plan` → "free" fallback chain at the call sites.
+ * (no row at all, or a customer-only row). SEC-01: the fallback is
+ * ALWAYS "free" at the DB-backed call sites below — the historical
+ * `workspaces.plan` fallback was removed because that column is
+ * client-writable. The parameter stays so pure-function tests and
+ * the checkout guard can pass an explicit fallback, but no caller
+ * may pass a stored `workspaces.plan` value here.
  */
 export function resolveEntitlement(
   sub: SubscriptionRowLike | null,
@@ -129,10 +141,14 @@ export function shouldBlockNewCheckout(
 
 /**
  * DB-backed resolution shared by every server call site. Fetches the
- * subscription row (plan/status/period end) and, only when the row
- * carries no plan, the historical `workspaces.plan` fallback.
- * Works with any Supabase client flavour (browser, server, service
- * role) — the caller supplies the client appropriate to its context.
+ * subscription row (plan/status/period end) only. SEC-01: when the
+ * row carries no plan, the workspace resolves to Free — the
+ * `workspaces.plan` column is NEVER consulted, because any workspace
+ * owner could set it to a paid plan through PostgREST (migration 039
+ * now pins the column, but the entitlement path does not trust it
+ * regardless). Works with any Supabase client flavour (browser,
+ * server, service role) — the caller supplies the client appropriate
+ * to its context.
  */
 export async function resolveWorkspaceEntitlement(
   client: SupabaseClient,
@@ -146,15 +162,5 @@ export async function resolveWorkspaceEntitlement(
     .maybeSingle();
 
   const row = (sub as SubscriptionRowLike | null) ?? null;
-  let fallbackPlan: PlanType = "free";
-  if (!row || !row.plan) {
-    const { data: ws } = await client
-      .from("workspaces")
-      .select("plan")
-      .eq("id", workspaceId)
-      .maybeSingle();
-    const wsPlan = (ws as { plan?: string | null } | null)?.plan;
-    if (wsPlan && isPlanId(wsPlan)) fallbackPlan = wsPlan;
-  }
-  return resolveEntitlement(row, fallbackPlan, now);
+  return resolveEntitlement(row, "free", now);
 }

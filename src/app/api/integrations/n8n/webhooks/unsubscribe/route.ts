@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { unsubscribePlatformWebhook } from "@/lib/integrations/rest/outbox";
 import { recordPlatformAudit } from "@/lib/integrations/rest/audit";
+import { validateBody, invalidBodyResponse } from "@/lib/validation/helpers";
+import { unsubscribeWebhookSchema } from "@/lib/validation/schemas";
 import { resolveN8nWebhookRoute, readN8nJsonBody } from "../helpers";
 
 export const dynamic = "force-dynamic";
@@ -18,10 +20,10 @@ export async function POST(req: Request) {
   if (!resolved.ok) return resolved.response;
   const { ctx, store } = resolved;
   const body = await readN8nJsonBody(req);
-  const id = typeof body?.id === "string" ? body.id : "";
-  if (!id) {
-    return NextResponse.json({ error: "id is required.", code: "invalid_params" }, { status: 400 });
-  }
+  // SEC-07: `{id}` shape is validated before the lookup.
+  const validated = validateBody(unsubscribeWebhookSchema, body);
+  if (!validated.ok) return invalidBodyResponse(validated.issues);
+  const id = validated.data.id;
   const result = await unsubscribePlatformWebhook(store, "n8n", ctx.workspaceId, id);
   if (!result.ok) {
     return NextResponse.json(

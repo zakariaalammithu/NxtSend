@@ -35,14 +35,17 @@ export async function resolveN8nWebhookRoute(
         ),
       };
     }
-    const resolved = await resolvePlatformContext(req, "n8n", tier);
+    // SEC-04: the admin client is created BEFORE auth so the
+    // suspension check inside resolvePlatformContext can run — a
+    // suspended account's OAuth token must not manage webhooks.
+    const admin = createAdminClient();
+    const resolved = await resolvePlatformContext(req, "n8n", tier, { admin });
     if (!resolved.ok) {
       return {
         ok: false,
         response: NextResponse.json(resolved.error.body, { status: resolved.error.status }),
       };
     }
-    const admin = createAdminClient();
     if (!admin) {
       return {
         ok: false,

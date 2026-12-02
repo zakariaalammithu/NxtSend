@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/server";
 import { resolveWebhookCaller } from "@/lib/webhooks/server";
 import { isZapierWebhookEventType } from "@/lib/integrations/zapier/events";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { emitWebhookEventSchema } from "@/lib/validation/schemas";
 import { emitPlatformEvent } from "@/lib/integrations/rest/emit";
 import {
   createPlatformStore,
@@ -31,19 +33,15 @@ export async function POST(req: Request) {
   const resolved = await resolveWebhookCaller();
   if ("response" in resolved) return resolved.response;
   const caller = resolved.caller;
-  let body: { type?: unknown; data?: unknown } = {};
-  try {
-    body = (await req.json()) as typeof body;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
+  // SEC-07: the body shape is validated (256 KiB cap, `{type, data}`)
+  // before the event type is checked against the known enum.
+  const parsedBody = await readValidatedJsonBody(req, emitWebhookEventSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
   if (!isZapierWebhookEventType(body.type)) {
     return NextResponse.json({ error: "Unknown Zapier webhook event type." }, { status: 400 });
   }
-  const data =
-    body.data && typeof body.data === "object"
-      ? (body.data as Record<string, unknown>)
-      : {};
+  const data = body.data ?? {};
   const admin = createAdminClient();
   const store = admin ? createPlatformStore(admin, "zapier") : getDemoPlatformStore();
   await emitPlatformEvent({ store }, body.type, caller.workspaceId, data);

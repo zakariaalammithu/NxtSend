@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { createServerClient } from "@/lib/supabase/server";
 import { getDataMode } from "@/lib/data/mode";
 import { handleTranslateRequest } from "@/lib/ai/translate";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { looseObjectSchema } from "@/lib/validation/schemas";
 
 /**
  * POST /api/voice/translate
@@ -36,12 +38,13 @@ export async function POST(req: Request) {
     }
   }
 
-  let body: unknown = null;
-  try {
-    body = await req.json();
-  } catch {
-    body = null;
-  }
+  // SEC-07: transport gate only (256 KiB cap + "must be a JSON
+  // object") — the field rules (text/targetLanguage, 5,000-char
+  // limit) live in handleTranslateRequest, which returns its own
+  // per-field errors in the client's expected shape.
+  const parsedBody = await readValidatedJsonBody(req, looseObjectSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body: unknown = parsedBody.data;
 
   const result = await handleTranslateRequest({ mode, user, body });
   return NextResponse.json(result.body, { status: result.httpStatus });

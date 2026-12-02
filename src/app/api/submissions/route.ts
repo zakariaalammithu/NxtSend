@@ -10,6 +10,8 @@ import {
 } from "@/lib/admin/submissions-core";
 import { getDataMode } from "@/lib/data/mode";
 import { generateId } from "@/lib/utils";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { looseObjectSchema } from "@/lib/validation/schemas";
 
 export const dynamic = "force-dynamic";
 
@@ -58,14 +60,13 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-
-  const rawBody = (body ?? {}) as Record<string, unknown>;
+  // SEC-07: transport gate only (256 KiB cap + "must be a JSON
+  // object") — the field rules live in validateSubmissionInput
+  // below, which returns per-field errors. Unknown keys pass
+  // through here and are judged there, as before.
+  const parsedBody = await readValidatedJsonBody(request, looseObjectSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const rawBody = parsedBody.data as Record<string, unknown>;
 
   // Honeypot: a filled hidden field means a bot. Answer with the
   // generic success shape — but store nothing and send nothing, so

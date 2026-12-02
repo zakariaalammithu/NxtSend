@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   resolveEntitlement,
+  resolveWorkspaceEntitlement,
   shouldBlockNewCheckout,
   type SubscriptionRowLike,
 } from "../entitlement";
@@ -151,5 +153,64 @@ describe("shouldBlockNewCheckout — duplicate-subscription guard (B2)", () => {
 
   it("allows checkout for a free-plan row", () => {
     expect(shouldBlockNewCheckout(sub({ plan: "free", status: "trialing" }), NOW)).toBe(false);
+  });
+});
+
+/**
+ * SEC-01: the DB-backed resolution never consults `workspaces.plan`.
+ * A workspace row claiming a paid plan must not buy a paid
+ * entitlement: with no subscription row the workspace resolves to
+ * Free, and the client is never even asked for the workspaces table
+ * (migration 039 pins the column too, but this path does not trust
+ * it regardless).
+ */
+describe("resolveWorkspaceEntitlement (SEC-01)", () => {
+  function fakeClient(subRow: SubscriptionRowLike | null, seenTables: string[]) {
+    return {
+      from: (table: string) => {
+        seenTables.push(table);
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: subRow, error: null }),
+            }),
+          }),
+        };
+      },
+    } as unknown as SupabaseClient;
+  }
+
+  it("no subscription row → Free, and the workspaces table is never queried", async () => {
+    const seen: string[] = [];
+    const out = await resolveWorkspaceEntitlement(
+      fakeClient(null, seen),
+      "22222222-2222-4222-8222-222222222222",
+      NOW
+    );
+    expect(out.plan).toBe("free");
+    expect(seen).toEqual(["subscriptions"]);
+    expect(seen).not.toContain("workspaces");
+  });
+
+  it("active paid subscription → the paid plan applies", async () => {
+    const seen: string[] = [];
+    const out = await resolveWorkspaceEntitlement(
+      fakeClient(sub({ plan: "growth", status: "active" }), seen),
+      "22222222-2222-4222-8222-222222222222",
+      NOW
+    );
+    expect(out.plan).toBe("growth");
+    expect(out.basis).toBe("active");
+    expect(seen).toEqual(["subscriptions"]);
+  });
+
+  it("lapsed subscription → Free (the plan column cannot rescue it)", async () => {
+    const out = await resolveWorkspaceEntitlement(
+      fakeClient(sub({ plan: "agency", status: "active", current_period_end: PAST }), []),
+      "22222222-2222-4222-8222-222222222222",
+      NOW
+    );
+    expect(out.plan).toBe("free");
+    expect(out.basis).toBe("free_downgrade");
   });
 });

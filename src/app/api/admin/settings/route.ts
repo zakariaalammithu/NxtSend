@@ -4,6 +4,8 @@ import {
   resolveAdminGate,
   updateAdminSettings,
 } from "@/lib/admin/platform-server";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { looseObjectSchema } from "@/lib/validation/schemas";
 
 export const dynamic = "force-dynamic";
 
@@ -33,12 +35,13 @@ export async function PUT(request: NextRequest) {
   const gate = await resolveAdminGate();
   if ("response" in gate) return gate.response;
 
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
+  // SEC-07: transport gate only (256 KiB cap + "must be a JSON
+  // object") — the field rules live in updateAdminSettings, which
+  // returns per-field errors below. Unknown keys pass through here
+  // and are judged there, as before.
+  const parsedBody = await readValidatedJsonBody(request, looseObjectSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
   try {
     const result = await updateAdminSettings({

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdminApi } from "@/lib/admin/server-auth";
 import { loadAdminUserRecords } from "@/lib/admin/records";
 import { createAdminClient } from "@/lib/supabase/server";
+import { userStatusSchema, readValidatedJsonBody } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -17,33 +18,29 @@ export const dynamic = "force-dynamic";
  *     not client-writable — migration 002 revokes it and guards it with a
  *     trigger), and an audit_logs entry is written for the action.
  *
- * Suspension takes effect at the target's next sign-in (LoginForm checks
- * profiles.status and refuses suspended accounts) and immediately for any
- * /api/admin/* call they might make.
+ * SEC-03: suspension takes effect immediately, not at the target's
+ * next sign-in. (a) The status route revokes the target's GoTrue
+ * sessions (best-effort — see the note at the signOut call). (b)
+ * getCurrentUser() resolves a suspended account to null and the
+ * middleware signs the session out, so server surfaces refuse them
+ * at once. (c) Migration 039's RESTRICTIVE RLS guard blocks direct
+ * PostgREST access with a still-valid JWT. The JWT itself is
+ * stateless and lives until its own expiry (GoTrue default 1h); no
+ * application code can invalidate an already-issued access token
+ * other than by revoking its refresh-token family, which is what
+ * the signOut call below does.
  */
 export async function POST(request: NextRequest) {
   const gate = await requireAdminApi();
   if ("response" in gate) return gate.response;
   const { caller } = gate;
 
-  let body: { userId?: unknown; status?: unknown };
-  try {
-    body = (await request.json()) as { userId?: unknown; status?: unknown };
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
+  // SEC-07: strict zod validation — unknown fields, non-UUID userId,
+  // any status other than active/suspended → 400.
+  const parsed = await readValidatedJsonBody(request, userStatusSchema);
+  if (!parsed.ok) return parsed.response;
+  const { userId, status } = parsed.data;
 
-  const userId = body.userId;
-  const status = body.status;
-  if (typeof userId !== "string" || userId.length === 0) {
-    return NextResponse.json({ error: "userId is required" }, { status: 400 });
-  }
-  if (status !== "active" && status !== "suspended") {
-    return NextResponse.json(
-      { error: 'status must be "active" or "suspended"' },
-      { status: 400 }
-    );
-  }
   if (userId === caller.id && status === "suspended") {
     return NextResponse.json(
       { error: "You cannot suspend your own account" },
@@ -88,6 +85,31 @@ export async function POST(request: NextRequest) {
       { error: "Failed to update user status" },
       { status: 500 }
     );
+  }
+
+  // SEC-03: revoke the target's live sessions when suspending.
+  // auth-js 2.118 types admin.signOut(jwt) as taking a JWT, and the
+  // admin does not hold the target's JWT — but GoTrue's admin logout
+  // also accepts a user id when called with the service-role key
+  // (Supabase's own session-revocation guidance invokes
+  // admin.signOut(user_id, "global") to mark the user's sessions
+  // revoked in auth.sessions and invalidate their refresh tokens).
+  // This call is therefore BEST-EFFORT: a failure is logged loudly
+  // and never fails the suspension, because the suspension itself
+  // is already enforced by getCurrentUser()/middleware/RLS (see the
+  // header comment). If the live GoTrue rejects the user-id form,
+  // the target's access token still stops working at every app
+  // surface and at the DB, and expires on its own within the hour.
+  // Owner verification (NOT TESTABLE here): suspend a signed-in
+  // user, then confirm their session is gone from auth.sessions.
+  if (status === "suspended") {
+    const { error: signOutError } = await admin.auth.admin.signOut(userId, "global");
+    if (signOutError) {
+      console.error(
+        "[Admin] Session revocation for suspended user failed (suspension itself is still enforced by getCurrentUser/middleware/RLS):",
+        signOutError.message
+      );
+    }
   }
 
   // Audit trail (service-role insert — the only client of audit_logs

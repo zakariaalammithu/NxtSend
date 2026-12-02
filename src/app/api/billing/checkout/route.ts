@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { createServerClient, createAdminClient } from "@/lib/supabase/server";
-import { resolveServerWorkspaceId } from "@/lib/server/workspace";
+import { isUserSuspended } from "@/lib/auth/helpers";
+import { resolveServerWorkspaceId, hasWorkspaceRole } from "@/lib/server/workspace";
+import { checkoutSchema, readValidatedJsonBody } from "@/lib/validation";
 import { getBillingState, getStripePriceId } from "@/lib/billing/state";
 import { getStripeClient } from "@/lib/billing/stripe-client";
 import { resolveAppUrl } from "@/lib/billing/app-url";
-import { isPlanId, type BillingInterval } from "@/lib/billing/plans";
+import type { BillingInterval } from "@/lib/billing/plans";
 import {
   shouldBlockNewCheckout,
   type SubscriptionRowLike,
@@ -49,21 +51,29 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let body: { plan?: unknown; interval?: unknown };
-  try {
-    body = (await req.json()) as { plan?: unknown; interval?: unknown };
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-  if (!isPlanId(body.plan) || body.plan === "free") {
+  // SEC-04: a suspended account's session JWT stays valid until
+  // expiry — billing refuses suspended callers here, not at the
+  // next sign-in.
+  if (await isUserSuspended(supabase, user.id)) {
     return NextResponse.json(
-      { error: "A paid plan (starter, growth or agency) is required." },
-      { status: 400 }
+      { error: "Forbidden: this account is suspended." },
+      { status: 403 }
     );
   }
+
+  // SEC-07: strict zod validation — wrong plan/interval types,
+  // unknown fields, oversized bodies → 400 before any Stripe call.
+  const parsedBody = await readValidatedJsonBody(req, checkoutSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
   const interval: BillingInterval = body.interval === "annual" ? "annual" : "monthly";
 
-  const priceId = getStripePriceId(body.plan, interval);
+  const priceId = getStripePriceId(
+    // The shim's z.enum widens to `string`; the schema already
+    // proved this is a valid plan id, so the narrowing is safe.
+    body.plan as "starter" | "growth" | "agency",
+    interval
+  );
   if (!priceId) {
     return NextResponse.json(
       {
@@ -79,6 +89,16 @@ export async function POST(req: Request) {
     return NextResponse.json(
       { error: "No workspace found for this account." },
       { status: 400 }
+    );
+  }
+
+  // SEC-08: starting a checkout spends the workspace's money — only
+  // a workspace owner/admin may do it. (The checkout upsert below
+  // is Fix-Bill's; this gate does not touch it.)
+  if (!(await hasWorkspaceRole(supabase, user.id, workspaceId, ["owner", "admin"]))) {
+    return NextResponse.json(
+      { error: "Forbidden: only workspace owners/admins can manage billing." },
+      { status: 403 }
     );
   }
 
@@ -138,8 +158,21 @@ export async function POST(req: Request) {
       metadata: { workspace_id: workspaceId },
     });
     customerId = customer.id;
+    // BILL-06: an abandoned checkout used to leave a row that took the
+    // table defaults (plan='free', status='trialing') and read as "on
+    // trial" in admin lists while granting nothing. State it
+    // explicitly: this workspace has started checkout but paid
+    // nothing — status 'incomplete', plan 'free'. The plan changes
+    // only when the verified webhook confirms payment. (Trialing is
+    // paid-entitling only for rows the webhook wrote with a Stripe
+    // subscription id attached — see entitlement.ts, owned by Fix-Sec.)
     await admin.from("subscriptions").upsert(
-      { workspace_id: workspaceId, stripe_customer_id: customerId },
+      {
+        workspace_id: workspaceId,
+        stripe_customer_id: customerId,
+        plan: "free",
+        status: "incomplete",
+      },
       { onConflict: "workspace_id" }
     );
   }

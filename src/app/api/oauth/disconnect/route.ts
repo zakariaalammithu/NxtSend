@@ -4,6 +4,8 @@ import {
   isWorkspaceAdminRole,
 } from "@/lib/integrations-center/server";
 import { disconnectOAuthConnection, OAuthFlowError } from "@/lib/oauth/service";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { oauthDisconnectSchema } from "@/lib/validation/schemas";
 
 export const dynamic = "force-dynamic";
 
@@ -22,7 +24,7 @@ export const dynamic = "force-dynamic";
  * Demo Mode has no connections — the route refuses honestly.
  */
 export async function POST(req: Request) {
-  const ctx = await resolveCenterContext();
+  const ctx = await resolveCenterContext({ forWrite: true });
   if (!ctx.ok) return ctx.response;
 
   if (ctx.mode === "demo") {
@@ -50,20 +52,11 @@ export async function POST(req: Request) {
     );
   }
 
-  let body: { connectionId?: unknown } = {};
-  try {
-    body = (await req.json()) as typeof body;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
-  const connectionId =
-    typeof body.connectionId === "string" ? body.connectionId : "";
-  if (!connectionId) {
-    return NextResponse.json(
-      { error: "A connectionId is required." },
-      { status: 400 }
-    );
-  }
+  // SEC-07: `{connectionId}` is validated before the disconnect
+  // (256 KiB cap).
+  const parsedBody = await readValidatedJsonBody(req, oauthDisconnectSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const connectionId = parsedBody.data.connectionId;
 
   try {
     const result = await disconnectOAuthConnection(

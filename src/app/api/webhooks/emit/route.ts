@@ -7,6 +7,8 @@ import {
   getWorkspaceWebhookConfig,
   createSupabaseWebhookStore,
 } from "@/lib/webhooks/store";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { emitWebhookEventSchema } from "@/lib/validation/schemas";
 
 /**
  * POST /api/webhooks/emit  { type, data }
@@ -23,22 +25,19 @@ export async function POST(req: Request) {
   if ("response" in resolved) return resolved.response;
   const { caller } = resolved;
 
-  let body: { type?: unknown; data?: unknown };
-  try {
-    body = (await req.json()) as typeof body;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
+  // SEC-07: the body shape is validated (256 KiB cap, `{type,
+  // data}`) before the event type is checked against the known
+  // enum. The 20 KB event-data limit below still applies.
+  const parsedBody = await readValidatedJsonBody(req, emitWebhookEventSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
   if (!isWebhookEventType(body.type)) {
     return NextResponse.json(
       { error: "Unknown event type." },
       { status: 400 }
     );
   }
-  const data =
-    body.data && typeof body.data === "object" && !Array.isArray(body.data)
-      ? (body.data as Record<string, unknown>)
-      : {};
+  const data = body.data ?? {};
   if (JSON.stringify(data).length > 20_000) {
     return NextResponse.json({ error: "Event data too large." }, { status: 400 });
   }

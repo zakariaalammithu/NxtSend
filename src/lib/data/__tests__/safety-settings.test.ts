@@ -7,7 +7,7 @@
  * to defaults, corrupted payloads reseed to defaults).
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { createMemoryStorage, setDemoStorage, getDemoStorage } from "../demo-store";
 import {
   createSafetySettingsRepository,
@@ -16,6 +16,48 @@ import {
   DEMO_SAFETY_SETTINGS_KEY,
 } from "../safety-settings";
 import { DEMO_WORKSPACE_ID } from "../workspace";
+
+/**
+ * SEC-08: the Supabase repository's save() is owner/admin-only.
+ * The role is read from workspace_members through the mocked
+ * session client. The demo repository (used by the tests above)
+ * is untouched by this mock — it never calls the Supabase client.
+ */
+const memberFixture = vi.hoisted(() => ({
+  role: "member",
+  userId: "user-1",
+}));
+
+interface FakeQuery {
+  select: (cols?: string) => FakeQuery;
+  eq: (col: string, val: unknown) => FakeQuery;
+  maybeSingle: () => Promise<{ data: unknown; error: null }>;
+  upsert: (row: unknown, opts?: unknown) => Promise<{ error: null }>;
+}
+
+vi.mock("@/lib/supabase/client", () => ({
+  createClient: () => ({
+    auth: {
+      getUser: async () => ({
+        data: { user: { id: memberFixture.userId } },
+        error: null,
+      }),
+    },
+    from: (table: string) => {
+      const q: FakeQuery = {
+        select: () => q,
+        eq: () => q,
+        maybeSingle: async () => ({
+          data:
+            table === "workspace_members" ? { role: memberFixture.role } : null,
+          error: null,
+        }),
+        upsert: async () => ({ error: null }),
+      };
+      return q;
+    },
+  }),
+}));
 
 beforeEach(() => {
   setDemoStorage(createMemoryStorage());
@@ -123,5 +165,42 @@ describe("normalizeSafetySettings — tolerant reader", () => {
       daily_connection_cap: 500,
     });
     expect(saved.daily_connection_cap).toBe(100);
+  });
+
+  it("keeps a valid IANA timezone, falls back to UTC for junk", () => {
+    expect(
+      normalizeSafetySettings({ timezone: "Asia/Dhaka" }, "ws_1").timezone
+    ).toBe("Asia/Dhaka");
+    expect(
+      normalizeSafetySettings({ timezone: "Not/AZone" }, "ws_1").timezone
+    ).toBe("UTC");
+    expect(normalizeSafetySettings({}, "ws_1").timezone).toBe("UTC");
+    expect(defaultSafetySettings("ws_1").timezone).toBe("UTC");
+  });
+});
+
+describe("save — Supabase repo role check (SEC-08)", () => {
+  const workspaceId = "22222222-2222-4222-8222-222222222222";
+
+  it("a plain member cannot save (role check throws before any write)", async () => {
+    memberFixture.role = "member";
+    const repo = createSafetySettingsRepository("supabase");
+    await expect(repo.save(workspaceId, { daily_connection_cap: 5 })).rejects.toThrow(
+      /Only workspace owners\/admins/
+    );
+  });
+
+  it("an owner can save", async () => {
+    memberFixture.role = "owner";
+    const repo = createSafetySettingsRepository("supabase");
+    const saved = await repo.save(workspaceId, { daily_connection_cap: 5 });
+    expect(saved.daily_connection_cap).toBe(5);
+  });
+
+  it("an admin can save", async () => {
+    memberFixture.role = "admin";
+    const repo = createSafetySettingsRepository("supabase");
+    const saved = await repo.save(workspaceId, { daily_connection_cap: 7 });
+    expect(saved.daily_connection_cap).toBe(7);
   });
 });

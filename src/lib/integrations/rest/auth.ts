@@ -23,6 +23,7 @@
 import { createHash } from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getDataMode, type DataMode } from "@/lib/data/mode";
+import { isUserSuspended } from "@/lib/auth/helpers";
 import { createRateLimiter, type RateLimiter } from "@/lib/admin/submissions-core";
 import { resolveMuseContext } from "@/lib/muse-connector/oauth/context";
 import type { MuseAccessContext } from "@/lib/muse-connector/oauth/tokens";
@@ -57,6 +58,15 @@ export interface ResolvePlatformContextDeps {
   mode?: DataMode;
   now?: Date;
   rateLimiter?: RateLimiter;
+  /**
+   * SEC-04: service-role client for the suspension check. When
+   * supplied, a suspended account's token is refused (403) even
+   * though the token itself is still cryptographically valid.
+   * When absent (unit tests, unconfigured deployments) the check
+   * cannot run and is skipped — production routes (withRestRoute)
+   * always supply it, so the skip path is test-only by construction.
+   */
+  admin?: SupabaseClient | null;
 }
 
 const limiters = new Map<RestPlatform, RateLimiter>();
@@ -163,6 +173,19 @@ export async function resolvePlatformContext(
           error: `This ${label} connection does not have the ${tier} permission (needs ${config.scopePrefix}.${tier}). Reconnect with the required scope.`,
           code: "insufficient_scope",
         },
+      },
+    };
+  }
+  // SEC-04: a suspended account's OAuth token stays valid until
+  // expiry, so the suspension check happens here, after the token
+  // itself is verified. Skipped only when no admin client was
+  // supplied (see ResolvePlatformContextDeps.admin).
+  if (deps.admin && (await isUserSuspended(deps.admin, ctx.userId))) {
+    return {
+      ok: false,
+      error: {
+        status: 403,
+        body: { error: "Forbidden: this account is suspended.", code: "account_suspended" },
       },
     };
   }
@@ -334,6 +357,19 @@ export async function resolveRestContext(
         },
       };
     }
+    // SEC-04: API keys are long-lived bearer credentials, so a
+    // suspended owner's key must stop working here, not at expiry.
+    // The admin client is always present on this branch (the key
+    // store above was built from it), so the check runs.
+    if (deps.admin && (await isUserSuspended(deps.admin, resolved.userId))) {
+      return {
+        ok: false,
+        error: {
+          status: 403,
+          body: { error: "Forbidden: this account is suspended.", code: "account_suspended" },
+        },
+      };
+    }
     return {
       ok: true,
       ctx: {
@@ -357,6 +393,7 @@ export async function resolveRestContext(
       now: deps.now,
       rateLimiter: deps.rateLimiter,
       rateLimit: false,
+      admin: deps.admin,
     }
   );
 }

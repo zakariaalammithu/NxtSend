@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { subscribePlatformWebhook } from "@/lib/integrations/rest/outbox";
 import { recordPlatformAudit } from "@/lib/integrations/rest/audit";
+import { validateBody, invalidBodyResponse } from "@/lib/validation/helpers";
+import { subscribeWebhookSchema } from "@/lib/validation/schemas";
 import { resolveN8nWebhookRoute, readN8nJsonBody } from "../helpers";
 
 export const dynamic = "force-dynamic";
@@ -24,9 +26,13 @@ export async function POST(req: Request) {
   if (!body) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
+  // SEC-07: the body shape (event + https target_url) is validated
+  // before any subscription is created.
+  const validated = validateBody(subscribeWebhookSchema, body);
+  if (!validated.ok) return invalidBodyResponse(validated.issues);
   const result = await subscribePlatformWebhook(store, "n8n", ctx.workspaceId, ctx.userId, {
-    event: body.event,
-    target_url: body.target_url,
+    event: validated.data.event,
+    target_url: validated.data.target_url,
   });
   if (!result.ok) {
     return NextResponse.json({ error: result.error, code: result.code }, { status: result.status });

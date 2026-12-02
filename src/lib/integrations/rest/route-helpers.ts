@@ -16,10 +16,16 @@
 
 import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { ZodTypeAny } from "zod";
 import type { MuseAccessContext } from "@/lib/muse-connector/oauth/tokens";
 import type { ScopeTier } from "@/lib/muse-connector/oauth/scopes";
 import { createAdminClient } from "@/lib/supabase/server";
 import { getDataMode } from "@/lib/data/mode";
+import {
+  invalidBodyResponse,
+  MAX_JSON_BODY_BYTES,
+  validateBody,
+} from "@/lib/validation";
 import { createLeadsRepository } from "@/lib/data/leads";
 import { createCampaignsRepository } from "@/lib/data/campaigns";
 import { createInboxRepository } from "@/lib/data/inbox";
@@ -47,9 +53,21 @@ import {
 import { recordPlatformAudit } from "./audit";
 import type { RestApiDeps, RestApiResult } from "./api";
 
-export async function readRestJsonBody(req: Request): Promise<Record<string, unknown> | null> {
+/**
+ * Reads a JSON object body with a byte cap (SEC-07). Bodies over
+ * `maxBytes` (default 256 KiB) return null so the route answers 400
+ * instead of parsing an unbounded payload. Non-object JSON and
+ * unparseable bodies also return null.
+ */
+export async function readRestJsonBody(
+  req: Request,
+  opts: { maxBytes?: number } = {}
+): Promise<Record<string, unknown> | null> {
   try {
-    const parsed = (await req.json()) as unknown;
+    const text = await req.text();
+    const maxBytes = opts.maxBytes ?? MAX_JSON_BODY_BYTES;
+    if (new TextEncoder().encode(text).length > maxBytes) return null;
+    const parsed = JSON.parse(text) as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
@@ -109,6 +127,24 @@ export async function buildRestApiDeps(
   };
 }
 
+export interface WithRestRouteOptions {
+  /**
+   * SEC-07: the already-parsed request body plus its zod schema.
+   * Validated AFTER auth (so unauthenticated callers cannot probe
+   * the schemas) and BEFORE the handler runs: wrong types, missing
+   * required fields, oversized strings/arrays → 400, never a 500 or
+   * silent coercion. Unknown keys are stripped by the (non-strict)
+   * REST schemas and ignored by the api.ts handlers' field-picking.
+   * Routes without a body (GETs, the [action] routes) omit this.
+   */
+  body?: unknown;
+  // ZodTypeAny is the shim's own permissive alias (ZodType is
+  // invariant in its type parameters, so ZodType<unknown, any> does
+  // NOT accept concrete schemas). The validated data is unused here
+  // — validation is gate-only — so no inference is needed.
+  bodySchema?: ZodTypeAny;
+}
+
 /**
  * Runs one v1 handler with auth + tier + deps. `tier` is
  * "read" for GETs and "write" for mutations.
@@ -117,7 +153,8 @@ export async function withRestRoute(
   req: Request,
   platform: PlatformId | PlatformConfig,
   tier: ScopeTier,
-  handler: (ctx: MuseAccessContext, deps: RestApiDeps) => Promise<RestApiResult>
+  handler: (ctx: MuseAccessContext, deps: RestApiDeps) => Promise<RestApiResult>,
+  opts: WithRestRouteOptions = {}
 ): Promise<NextResponse> {
   const config = getPlatformConfig(platform);
   const label = platformDisplayName(config);
@@ -134,6 +171,12 @@ export async function withRestRoute(
     const resolved = await resolveRestContext(req, config, tier, { admin });
     if (!resolved.ok) {
       return NextResponse.json(resolved.error.body, { status: resolved.error.status });
+    }
+    if (opts.bodySchema) {
+      const validated = validateBody(opts.bodySchema, opts.body);
+      if (!validated.ok) {
+        return invalidBodyResponse(validated.issues);
+      }
     }
     if (!admin) {
       return NextResponse.json(

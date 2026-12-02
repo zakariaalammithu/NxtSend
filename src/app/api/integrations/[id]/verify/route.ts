@@ -15,6 +15,9 @@ import {
   createSupabaseWebhookStore,
 } from "@/lib/webhooks/store";
 import { verifyOAuthConnection } from "@/lib/oauth/service";
+import { isSameOriginRequest } from "@/lib/security/origin";
+import { probeProviderAdapter } from "@/lib/integrations-center/adapter-probe";
+import { createSupabaseProviderConnectionStore } from "@/lib/integrations/providers/connections";
 
 /**
  * POST /api/integrations/[id]/verify
@@ -38,9 +41,17 @@ import { verifyOAuthConnection } from "@/lib/oauth/service";
  * hub can show "Connected and Verified" across sessions.
  */
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: { params: { id: string } }
 ) {
+  // SEC-09: state-changing, cookie-authenticated route — refuse a
+  // present-but-foreign Origin/Referer (cross-site form post).
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json(
+      { error: "Cross-origin request refused." },
+      { status: 403 }
+    );
+  }
   const descriptor = getIntegrationDescriptor(params.id);
   if (!descriptor) {
     return NextResponse.json(
@@ -49,7 +60,7 @@ export async function POST(
     );
   }
 
-  const ctx = await resolveCenterContext();
+  const ctx = await resolveCenterContext({ forWrite: true });
   if (!ctx.ok) return ctx.response;
 
   if (ctx.mode !== "demo" && !isWorkspaceAdminRole(ctx.workspaceRole)) {
@@ -60,6 +71,33 @@ export async function POST(
       },
       { status: 403 }
     );
+  }
+
+  // ── INT-01: probe through the provider adapter ──────────────────
+  // Live mode only: in demo mode the honest demo outcome comes from
+  // verifyIntegration below (no provider is ever called).
+  if (ctx.mode !== "demo" && ctx.admin) {
+    const probeOutcome = await probeProviderAdapter(
+      params.id,
+      ctx.workspaceId,
+      createSupabaseProviderConnectionStore(ctx.admin)
+    );
+    if (probeOutcome) {
+      let persisted = false;
+      if (probeOutcome.attempted) {
+        try {
+          await recordVerification(ctx.admin, ctx.workspaceId, params.id, {
+            ok: probeOutcome.ok,
+            checkedAt: probeOutcome.checkedAt,
+            message: probeOutcome.message,
+          });
+          persisted = true;
+        } catch {
+          persisted = false;
+        }
+      }
+      return NextResponse.json({ ...probeOutcome, persisted });
+    }
   }
 
   // ── Webhooks test-event dispatcher (route-composed) ──────────────────

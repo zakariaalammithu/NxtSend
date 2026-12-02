@@ -6,6 +6,8 @@
 import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServerClient } from "@/lib/supabase/server";
+import { isUserSuspended } from "@/lib/auth/helpers";
+import { suspendedAccountResponse } from "@/lib/auth/demo-mode";
 import { getDataMode } from "@/lib/data/mode";
 import { resolveServerWorkspaceId } from "@/lib/server/workspace";
 import { DEMO_WORKSPACE_ID } from "@/lib/data/workspace";
@@ -45,6 +47,12 @@ export async function resolveWebhookCaller(): Promise<
     return {
       response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
     };
+  }
+  // SEC-04: a suspended account's session JWT stays valid until
+  // expiry, so webhook management refuses suspended callers here.
+  // (The session client reads the caller's own profiles row under RLS.)
+  if (await isUserSuspended(supabase, user.id)) {
+    return { response: suspendedAccountResponse() };
   }
   const workspaceId = await resolveServerWorkspaceId(supabase, user.id);
   if (!workspaceId) {

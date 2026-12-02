@@ -11,7 +11,7 @@
  *
  * The placeholder detection here intentionally matches the checks already
  * used by src/lib/supabase/client.ts, src/lib/supabase/server.ts and
- * src/lib/auth/helpers.ts (isDemo), so the data layer can never disagree
+ * src/lib/auth/demo-mode.ts (isDemo), so the data layer can never disagree
  * with the auth layer about which mode the app is in.
  */
 

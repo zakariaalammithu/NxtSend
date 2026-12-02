@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
+import { NextRequest } from "next/server";
 import { createRateLimiter } from "@/lib/admin/submissions-core";
+import { clientKey } from "../route-helpers";
 
 /**
  * The support routes rate-limit with the shared createRateLimiter
@@ -37,5 +39,38 @@ describe("support rate limits (shared factory, route limits)", () => {
       expect(limiter.check("conv-1", now)).toBe(true);
     }
     expect(limiter.check("conv-1", now)).toBe(false);
+  });
+});
+
+/**
+ * SEC-11: clientKey must not trust the spoofable first
+ * x-forwarded-for entry. x-real-ip (set by the trusted proxy)
+ * wins; otherwise the LAST hop is the one the proxy appended, so
+ * it is the least spoofable of the client-supplied list.
+ */
+describe("clientKey (SEC-11)", () => {
+  const keyReq = (headers: Record<string, string>) =>
+    new NextRequest("https://nxtsend.test/api/support/conversations", { headers });
+
+  it("prefers x-real-ip over x-forwarded-for", () => {
+    expect(
+      clientKey(
+        keyReq({ "x-real-ip": "203.0.113.7", "x-forwarded-for": "1.2.3.4, 5.6.7.8" })
+      )
+    ).toBe("203.0.113.7");
+  });
+
+  it("uses the LAST x-forwarded-for hop, not the spoofable first entry", () => {
+    expect(clientKey(keyReq({ "x-forwarded-for": "1.2.3.4, 5.6.7.8, 9.10.11.12" }))).toBe(
+      "9.10.11.12"
+    );
+  });
+
+  it("a single hop is used as-is", () => {
+    expect(clientKey(keyReq({ "x-forwarded-for": "1.2.3.4" }))).toBe("1.2.3.4");
+  });
+
+  it("no IP headers → 'unknown'", () => {
+    expect(clientKey(keyReq({}))).toBe("unknown");
   });
 });

@@ -17,7 +17,10 @@
  */
 
 import { NextResponse } from "next/server";
-import { resolveCenterContext } from "@/lib/integrations-center/server";
+import {
+  resolveCenterContext,
+  isWorkspaceAdminRole,
+} from "@/lib/integrations-center/server";
 import { getOAuthClientConfig, getOAuthConfigStatus } from "./config";
 import { signOAuthState } from "./state";
 import { handleOAuthCallback, OAuthFlowError } from "./service";
@@ -33,7 +36,7 @@ export async function handleOAuthConnect(
   provider: OAuthProvider,
   req: Request
 ): Promise<NextResponse> {
-  const ctx = await resolveCenterContext();
+  const ctx = await resolveCenterContext({ forWrite: true });
   if (!ctx.ok) return ctx.response;
 
   const detail = (qs: string) =>
@@ -45,6 +48,15 @@ export async function handleOAuthConnect(
   }
   if (!ctx.userId) {
     return detail("oauth_error=unauthorized");
+  }
+
+  // SEC-08: connecting a shared mailbox writes a workspace-wide
+  // credential (the grant sends from that address for every campaign
+  // that selects it), so only a workspace owner/admin may start the
+  // flow — matching the verify route, which already requires
+  // owner/admin. Members are refused before any provider redirect.
+  if (!isWorkspaceAdminRole(ctx.workspaceRole)) {
+    return detail("oauth_error=forbidden");
   }
 
   const status = getOAuthConfigStatus(provider);
@@ -91,7 +103,7 @@ export async function handleOAuthCallbackRoute(
     return accounts("oauth_error=invalid_callback");
   }
 
-  const ctx = await resolveCenterContext();
+  const ctx = await resolveCenterContext({ forWrite: true });
   if (!ctx.ok) return ctx.response;
   if (ctx.mode === "demo") {
     return accounts("oauth_error=demo_mode");

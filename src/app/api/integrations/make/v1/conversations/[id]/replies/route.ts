@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { withRestRoute, readRestJsonBody } from "@/lib/integrations/rest/route-helpers";
+import { sendReplySchema } from "@/lib/validation";
 import { MAKE_PLATFORM } from "@/lib/integrations/rest/config";
 import { restSendReply } from "@/lib/integrations/rest/api";
 
@@ -16,5 +17,5 @@ export const runtime = "nodejs";
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   const body = await readRestJsonBody(req);
   if (!body) return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  return withRestRoute(req, MAKE_PLATFORM, "write", (ctx, deps) => restSendReply(ctx, deps, params.id, body));
+  return withRestRoute(req, MAKE_PLATFORM, "write", (ctx, deps) => restSendReply(ctx, deps, params.id, body), { body, bodySchema: sendReplySchema });
 }

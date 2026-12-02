@@ -1,26 +1,37 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServerClient } from "@/lib/supabase/server";
+import { isDemo } from "./demo-mode";
 import type { Profile, UserRole } from "@/types";
 
 /**
- * Checks whether the application is running in unconfigured demo mode.
+ * Shared suspension check (SEC-03/SEC-04) — the single helper every
+ * auth surface uses to decide whether an account is suspended.
  *
- * @returns True if NEXT_PUBLIC_SUPABASE_URL is missing or equals placeholder.
+ * Reads `profiles.status` for the user through the caller's client:
+ * a session client can read its own row under RLS; a service-role
+ * client can read any row. Returns false when the row cannot be
+ * read (fail-open on the read itself — the caller's own gate decides
+ * what an unreadable profile means; getCurrentUser treats a missing
+ * row as least-privilege, requireAdminApi refuses it outright).
+ * Never throws.
  */
-export function isDemo(): boolean {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  return (
-    !url ||
-    !key ||
-    url === "https://your-project.supabase.co" ||
-    url.includes("placeholder") ||
-    key === "your-anon-key" ||
-    key.includes("placeholder")
-  );
+export async function isUserSuspended(
+  client: SupabaseClient,
+  userId: string
+): Promise<boolean> {
+  try {
+    const { data } = await client
+      .from("profiles")
+      .select("status")
+      .eq("id", userId)
+      .maybeSingle();
+    return (data as { status?: string | null } | null)?.status === "suspended";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -41,6 +52,15 @@ const DEMO_USER_PROFILE: Profile = {
 /**
  * Retrieves the currently authenticated user's profile from the server session.
  * In demo mode, returns a mock active profile.
+ *
+ * SEC-03: a suspended account resolves to NO user here — every
+ * server surface built on getCurrentUser()/requireAuth()/requireRole()
+ * (pages, server actions, API helpers) refuses a suspended account
+ * immediately, instead of waiting for the next sign-in. The session
+ * JWT itself stays cryptographically valid until expiry; the hard
+ * revocation is the admin signOut call in the status route plus the
+ * RESTRICTIVE RLS guard (migration 039), which blocks direct
+ * PostgREST access with a still-valid token.
  *
  * @returns Promise resolving to Profile or null if unauthenticated.
  */
@@ -84,6 +104,11 @@ export async function getCurrentUser(): Promise<Profile | null> {
       role: "user",
       created_at: user.created_at,
     };
+  }
+
+  // SEC-03: suspension takes effect here, not at the next sign-in.
+  if ((profile as { status?: string | null }).status === "suspended") {
+    return null;
   }
 
   return profile as Profile;

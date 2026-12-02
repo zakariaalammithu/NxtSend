@@ -15,6 +15,8 @@
 
 import { NextResponse } from "next/server";
 import { resolveCenterContext } from "@/lib/integrations-center/server";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { apiKeyCreateSchema } from "@/lib/validation/schemas";
 import {
   createApiKey,
   listApiKeys,
@@ -50,7 +52,7 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const ctx = await resolveCenterContext();
+  const ctx = await resolveCenterContext({ forWrite: true });
   if (!ctx.ok) return ctx.response;
   if (ctx.mode === "demo") {
     return NextResponse.json(
@@ -61,28 +63,21 @@ export async function POST(req: Request) {
   if (!ctx.admin || !ctx.userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  let body: Record<string, unknown>;
-  try {
-    const parsed = (await req.json()) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-    }
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
-  const scopes = Array.isArray(body.scopes)
-    ? (body.scopes as unknown[]).filter(
-        (s): s is ApiKeyScope => s === "n8n.read" || s === "n8n.write"
-      )
-    : [];
+  // SEC-07: the body (name, scopes, expires_at) is validated before
+  // the key is created — unknown scopes are rejected (400) instead of
+  // silently dropped, and the size cap (256 KiB) applies.
+  const parsedBody = await readValidatedJsonBody(req, apiKeyCreateSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
+  // No `.default()` in the shim: missing name/scopes default here.
+  const scopes = (body.scopes ?? []) as ApiKeyScope[];
   try {
     const created = await createApiKey(ctx.admin, {
       workspaceId: ctx.workspaceId,
       userId: ctx.userId,
-      name: typeof body.name === "string" ? body.name : "",
+      name: body.name ?? "",
       scopes,
-      expiresAt: typeof body.expires_at === "string" ? body.expires_at : null,
+      expiresAt: body.expires_at ?? null,
     });
     if (!created.ok) {
       return NextResponse.json(
@@ -112,7 +107,7 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const ctx = await resolveCenterContext();
+  const ctx = await resolveCenterContext({ forWrite: true });
   if (!ctx.ok) return ctx.response;
   if (ctx.mode === "demo") {
     return NextResponse.json(

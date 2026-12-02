@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { createServerClient } from "@/lib/supabase/server";
 import { getDataMode } from "@/lib/data/mode";
 import { parseReferralCode, validateReferralCapture } from "@/lib/referrals/core";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { referralRecordSchema } from "@/lib/validation/schemas";
 
 export const dynamic = "force-dynamic";
 
@@ -49,12 +51,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
 
-  let body: { ref?: unknown };
-  try {
-    body = (await req.json()) as { ref?: unknown };
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
+  // SEC-07: `{ref?}` is validated (256 KiB cap). The body may be
+  // empty (allowEmpty) — a missing ref simply means "no referral
+  // to record", as before.
+  const parsedBody = await readValidatedJsonBody(req, referralRecordSchema, {
+    allowEmpty: true,
+  });
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
   const code = parseReferralCode(
     typeof body.ref === "string" ? `ref=${encodeURIComponent(body.ref)}` : null

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { bootstrapSchema, readValidatedJsonBody } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +13,27 @@ function secretsMatch(provided: string, expected: string): boolean {
   const providedHash = createHash("sha256").update(provided).digest();
   const expectedHash = createHash("sha256").update(expected).digest();
   return timingSafeEqual(providedHash, expectedHash);
+}
+
+/**
+ * Rate-limit client key (SEC-11) — same rule as clientKey in
+ * src/lib/support/route-helpers.ts: `x-real-ip` when the edge sets
+ * it, else the LAST x-forwarded-for hop. The first entry is
+ * client-controlled and spoofable, so it must never be the key.
+ */
+function rateLimitKey(request: NextRequest): string {
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const hops = forwarded
+      .split(",")
+      .map((hop) => hop.trim())
+      .filter(Boolean);
+    const lastHop = hops[hops.length - 1];
+    if (lastHop) return lastHop;
+  }
+  return "unknown";
 }
 
 /**
@@ -67,9 +89,13 @@ function recordAttempt(ip: string): void {
  */
 export async function POST(request: NextRequest) {
   try {
-    // 0. Rate limit (counts every attempt, before any secret handling)
-    const clientIp =
-      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+    // 0. Rate limit (counts every attempt, before any secret handling).
+    // In-memory per-process Map: on multi-instance/serverless
+    // deployments each instance enforces its own budget (SEC-11 —
+    // no shared store exists in this deployment, so no cross-instance
+    // guarantee is claimed; the real protection remains removing
+    // ADMIN_BOOTSTRAP_SECRET after first use).
+    const clientIp = rateLimitKey(request);
     if (isRateLimited(clientIp)) {
       return NextResponse.json(
         { error: "Too many bootstrap attempts. Try again later." },
@@ -78,8 +104,11 @@ export async function POST(request: NextRequest) {
     }
     recordAttempt(clientIp);
 
-    const body = await request.json();
-    const { secret, email } = body as { secret?: string; email?: string };
+    // SEC-07: strict zod validation — unknown fields, non-email,
+    // oversized secret → 400 before any secret handling.
+    const parsed = await readValidatedJsonBody(request, bootstrapSchema);
+    if (!parsed.ok) return parsed.response;
+    const { secret, email } = parsed.data;
 
     // 1. Validate secret exists and matches
     const bootstrapSecret = process.env.ADMIN_BOOTSTRAP_SECRET;
@@ -92,7 +121,7 @@ export async function POST(request: NextRequest) {
 
     if (!secret || !secretsMatch(secret, bootstrapSecret)) {
       // Log the attempt without revealing details
-      console.warn("[Bootstrap] Unauthorized bootstrap attempt from:", request.headers.get("x-forwarded-for") || "unknown");
+      console.warn("[Bootstrap] Unauthorized bootstrap attempt from:", clientIp);
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
@@ -101,9 +130,6 @@ export async function POST(request: NextRequest) {
     // different EXISTING account. Either way the email only selects the
     // account — promotion requires the bootstrap secret above.
     const targetEmail = email || "mithusquare@gmail.com";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
-      return NextResponse.json({ error: "Invalid email address" }, { status: 400 });
-    }
 
     // 3. Check Supabase is configured
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -163,6 +189,33 @@ export async function POST(request: NextRequest) {
     if (existingAdminIds.length > 0) {
       return NextResponse.json(
         { error: "Bootstrap already used: a super_admin already exists. Promote further admins from the admin panel." },
+        { status: 403 }
+      );
+    }
+
+    // SEC-20: "bootstrap consumed" marker. The guard above passes
+    // again if the only super_admin is deleted/demoted while the
+    // secret is still set — that re-mints a super_admin. The marker
+    // is the ADMIN_BOOTSTRAP audit row this route writes on every
+    // successful promotion (step 6): it survives super_admin
+    // deletion/demotion, so a second bootstrap is refused even when
+    // no super_admin remains. The audit trail is append-only in
+    // practice (service-role inserts only, migration 002), and the
+    // marker is checked before any promotion, so deleting the marker
+    // would require service-role DB access — at which point the
+    // attacker already owns the project.
+    const { data: priorBootstrap, error: priorBootstrapError } =
+      await adminSupabase
+        .from("audit_logs")
+        .select("id")
+        .eq("action", "ADMIN_BOOTSTRAP")
+        .limit(1);
+    if (priorBootstrapError) {
+      return NextResponse.json({ error: "Failed to check bootstrap history" }, { status: 500 });
+    }
+    if (priorBootstrap && priorBootstrap.length > 0) {
+      return NextResponse.json(
+        { error: "Bootstrap already consumed: a super_admin was created with this secret before. Promote further admins from the admin panel." },
         { status: 403 }
       );
     }

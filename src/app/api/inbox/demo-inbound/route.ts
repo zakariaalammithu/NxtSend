@@ -28,6 +28,8 @@ import {
 } from "@/lib/inbox/inbound";
 import { createDemoInboundStore } from "@/lib/inbox/demo-inbound-store";
 import { recordDemoEmailEvent } from "@/lib/email/demo-events";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { demoInboundSchema } from "@/lib/validation/schemas";
 import { generateId } from "@/lib/utils";
 
 export const runtime = "nodejs";
@@ -38,14 +40,14 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  let body: { from?: unknown; subject?: unknown; text?: unknown };
-  try {
-    body = (await req.json()) as typeof body;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
+  // SEC-07: `{from, subject?, text?}` is validated before the
+  // ingestion pipeline runs (256 KiB cap). The `from` address is
+  // still parsed by parseAddress below (display-address forms).
+  const parsedBody = await readValidatedJsonBody(req, demoInboundSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
-  const from = typeof body.from === "string" ? body.from.trim() : "";
+  const from = body.from.trim();
   const sender = parseAddress(from);
   if (!sender.email || !isValidEmailAddress(sender.email)) {
     return NextResponse.json(
@@ -53,14 +55,10 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
-  const subject =
-    typeof body.subject === "string" && body.subject.trim()
-      ? body.subject.trim()
-      : null;
-  const text =
-    typeof body.text === "string" && body.text.trim()
-      ? body.text
-      : "Thanks — this sounds interesting. Can you send more detail?";
+  const subject = body.subject?.trim() ? body.subject.trim() : null;
+  const text = body.text?.trim()
+    ? body.text
+    : "Thanks — this sounds interesting. Can you send more detail?";
 
   const providerMessageId = `demo-rcv-${generateId()}`;
   const email: ReceivedEmailContent = {

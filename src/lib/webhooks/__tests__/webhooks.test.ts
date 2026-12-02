@@ -100,11 +100,24 @@ describe("webhook config", () => {
     expect(getWebhookState(null, "demo")).toBe("demo");
   });
 
-  it("validates URLs: https required, localhost http allowed", () => {
+  it("validates URLs: https required, localhost http only on a local deployment, private IPs refused (SEC-05)", () => {
     expect(validateWebhookUrl("https://hooks.zapier.com/abc").ok).toBe(true);
+    // http://localhost is allowed only when the deployment is local
+    // (NODE_ENV !== "production") — the old unconditional allowance
+    // was the SSRF hole: any http://localhost target was accepted
+    // even in production.
     expect(validateWebhookUrl("http://localhost:5678/webhook/x").ok).toBe(true);
     expect(validateWebhookUrl("http://evil.example.com/x").ok).toBe(false);
     expect(validateWebhookUrl("not a url").ok).toBe(false);
+    // Literal private / loopback IPs are refused outright, https or not.
+    expect(validateWebhookUrl("https://169.254.169.254/latest/meta-data/").ok).toBe(false);
+    expect(validateWebhookUrl("https://192.168.1.5/webhook/x").ok).toBe(false);
+    expect(validateWebhookUrl("https://10.1.2.3/webhook/x").ok).toBe(false);
+    expect(validateWebhookUrl("https://[fd00::1]/webhook/x").ok).toBe(false);
+    expect(validateWebhookUrl("https://100.64.0.1/webhook/x").ok).toBe(false);
+    // Non-decimal encodings of loopback are refused too.
+    expect(validateWebhookUrl("https://2130706433/webhook/x").ok).toBe(false);
+    expect(validateWebhookUrl("https://0x7f.0.0.1/webhook/x").ok).toBe(false);
   });
 });
 
@@ -124,12 +137,21 @@ function failFetch() {
   return vi.fn(async () => ({ status: 500 }) as Response);
 }
 
+/**
+ * Stub DNS resolver for the delivery tests: every hostname resolves
+ * to a public IP, so the SSRF guard's delivery-time DNS check passes
+ * without real network access. Tests that exercise the guard itself
+ * (private resolutions, redirects) live in
+ * src/lib/integrations/rest/__tests__/ssrf-delivery.test.ts.
+ */
+const publicResolver = async () => ["93.184.216.34"];
+
 describe("dispatchEvent", () => {
   it("delivers with a signed request and records the delivery", async () => {
     const store = new InMemoryWebhookStore();
     const fetchFn = okFetch();
     const envelope = buildEventEnvelope("lead.created", "ws_1", { leadId: "l1" });
-    const delivery = await dispatchEvent({ store, fetchFn }, CONFIG, envelope);
+    const delivery = await dispatchEvent({ store, fetchFn, resolveHost: publicResolver }, CONFIG, envelope);
     expect(delivery.status).toBe("delivered");
     expect(delivery.attempts).toBe(1);
 
@@ -159,12 +181,12 @@ describe("dispatchEvent", () => {
   it("records failures with a retry schedule, then succeeds on retry", async () => {
     const store = new InMemoryWebhookStore();
     const envelope = buildEventEnvelope("lead.created", "ws_1", {});
-    const first = await dispatchEvent({ store, fetchFn: failFetch() }, CONFIG, envelope);
+    const first = await dispatchEvent({ store, fetchFn: failFetch(), resolveHost: publicResolver }, CONFIG, envelope);
     expect(first.status).toBe("failed");
     expect(first.last_error).toContain("HTTP 500");
     expect(first.next_retry_at).not.toBeNull();
 
-    const retried = await runDeliveryAttempt({ store, fetchFn: okFetch() }, CONFIG, first);
+    const retried = await runDeliveryAttempt({ store, fetchFn: okFetch(), resolveHost: publicResolver }, CONFIG, first);
     expect(retried.status).toBe("delivered");
     expect(retried.attempts).toBe(2);
     expect(retried.next_retry_at).toBeNull();
@@ -178,8 +200,8 @@ describe("dispatchEvent", () => {
       CONFIG,
       envelope
     );
-    delivery = await runDeliveryAttempt({ store, fetchFn: failFetch() }, CONFIG, delivery);
-    delivery = await runDeliveryAttempt({ store, fetchFn: failFetch() }, CONFIG, delivery);
+    delivery = await runDeliveryAttempt({ store, fetchFn: failFetch(), resolveHost: publicResolver }, CONFIG, delivery);
+    delivery = await runDeliveryAttempt({ store, fetchFn: failFetch(), resolveHost: publicResolver }, CONFIG, delivery);
     expect(delivery.attempts).toBe(3);
     expect(delivery.next_retry_at).toBeNull();
     // And the due-retry query no longer returns it.

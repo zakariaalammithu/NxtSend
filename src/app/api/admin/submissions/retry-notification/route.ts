@@ -5,6 +5,8 @@ import {
   recordAdminAudit,
   resolveAdminGate,
 } from "@/lib/admin/platform-server";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { submissionIdSchema } from "@/lib/validation/schemas";
 
 export const dynamic = "force-dynamic";
 
@@ -27,16 +29,11 @@ export async function POST(request: NextRequest) {
   const gate = await resolveAdminGate();
   if ("response" in gate) return gate.response;
 
-  let body: { id?: unknown };
-  try {
-    body = (await request.json()) as { id?: unknown };
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-
-  if (typeof body.id !== "string" || body.id.length === 0) {
-    return NextResponse.json({ error: "id is required" }, { status: 400 });
-  }
+  // SEC-07: `{id}` is validated before the lookup — a missing id
+  // is 400, and the 256 KiB cap applies.
+  const parsedBody = await readValidatedJsonBody(request, submissionIdSchema);
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
   const submission = await getSubmissionById(gate.mode, body.id);
   if (!submission) {

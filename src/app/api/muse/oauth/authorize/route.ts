@@ -213,7 +213,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const ctx = await resolveCenterContext();
+  const ctx = await resolveCenterContext({ forWrite: true });
   if (!ctx.ok) return ctx.response;
   if (ctx.mode === "demo" || getDataMode() === "demo" || !ctx.userId) {
     return errorPage(

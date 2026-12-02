@@ -12,6 +12,11 @@
 import { generateId } from "@/lib/utils";
 import { buildSignatureHeader } from "./signing";
 import type { WebhookConfig } from "./config";
+import { validateWebhookUrl } from "./config";
+import {
+  fetchWithSsrfGuard,
+  type DnsResolver,
+} from "@/lib/integrations/rest/outbox";
 import type { WebhookEnvelope } from "./events";
 
 export type DeliveryStatus = "pending" | "delivered" | "failed" | "simulated";
@@ -52,6 +57,8 @@ export function nextRetryDelayMs(attempts: number): number | null {
 export interface DispatchDeps {
   store: WebhookDeliveryStore;
   fetchFn?: typeof fetch;
+  /** DNS resolver for the SSRF guard (default: real DNS). Tests inject a stub. */
+  resolveHost?: DnsResolver;
   /** When true, record a simulated delivery and never call out. */
   simulated?: boolean;
   now?: () => Date;
@@ -60,24 +67,35 @@ export interface DispatchDeps {
 async function attemptHttpDelivery(
   fetchFn: typeof fetch,
   config: WebhookConfig,
-  envelope: WebhookEnvelope
+  envelope: WebhookEnvelope,
+  resolveHost?: DnsResolver
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const rawBody = JSON.stringify(envelope);
   const timestamp = Math.floor(Date.now() / 1000);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
-    const res = await fetchFn(config.url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-NxtSend-Event": envelope.type,
-        "X-NxtSend-Timestamp": String(timestamp),
-        "X-NxtSend-Signature": buildSignatureHeader(config.secret, timestamp, rawBody),
+    // SSRF-guarded delivery (SEC-05): manual redirects with per-hop
+    // re-validation against the unified webhook validator +
+    // delivery-time DNS checks. A refused guard is a failed attempt
+    // (backoff), never a silent drop.
+    const guarded = await fetchWithSsrfGuard(
+      config.url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-NxtSend-Event": envelope.type,
+          "X-NxtSend-Timestamp": String(timestamp),
+          "X-NxtSend-Signature": buildSignatureHeader(config.secret, timestamp, rawBody),
+        },
+        body: rawBody,
+        signal: controller.signal,
       },
-      body: rawBody,
-      signal: controller.signal,
-    });
+      { fetchFn, resolveHost, validateUrl: validateWebhookUrl }
+    );
+    if (!guarded.ok) return { ok: false, error: guarded.error };
+    const res = guarded.response;
     if (res.status >= 200 && res.status < 300) return { ok: true };
     return { ok: false, error: `Receiver responded HTTP ${res.status}` };
   } catch (err) {
@@ -130,7 +148,7 @@ export async function runDeliveryAttempt(
   const fetchFn = deps.fetchFn ?? fetch;
   const now = (deps.now ?? (() => new Date()))();
   const attempts = delivery.attempts + 1;
-  const result = await attemptHttpDelivery(fetchFn, config, delivery.payload);
+  const result = await attemptHttpDelivery(fetchFn, config, delivery.payload, deps.resolveHost);
   if (result.ok) {
     const patch: Partial<WebhookDelivery> = {
       status: "delivered",

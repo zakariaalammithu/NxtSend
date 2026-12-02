@@ -29,10 +29,10 @@ import {
  *  - n8n's manual retry / test endpoints
  *    (POST /api/integrations/n8n/webhooks/retry and .../test) are
  *    Bearer OAuth write-tier only, so this browser UI cannot call
- *    them either. Retries happen on the daily 06:00 cron.
+ *    them either. Retries happen on the daily 09:00 cron.
  *  - Delivery is best-effort: immediate attempt, then retries after
  *    5 minutes and 30 minutes (max 3 attempts, then dead), driven
- *    by the daily 06:00 cron — a failed delivery may wait up to
+ *    by the daily 09:00 cron — a failed delivery may wait up to
  *    ~24h for its next retry. A 410 from the receiver deactivates
  *    the subscription. Subscriptions inactive for over 30 days are
  *    cleaned up.
@@ -269,7 +269,7 @@ export default function WebhooksPage() {
         <p className="text-12 text-black-400 leading-relaxed">
           Manual retry / test is only available as a Bearer API call for n8n
           (POST /api/integrations/n8n/webhooks/retry and .../test, OAuth write tier only) — this
-          session UI cannot call it. A failed delivery&apos;s next attempt is the daily 06:00 cron.
+          session UI cannot call it. A failed delivery&apos;s next attempt is the daily 09:00 cron.
           Unsubscribe is likewise a platform-side Bearer call
           (POST {platform.basePath}/v1/webhooks/unsubscribe).
         </p>

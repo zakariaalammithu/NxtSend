@@ -114,28 +114,6 @@ export const ENRICHMENT_PROVIDER_DEFINITIONS: ProviderDefinition[] = [
     twoWaySync: false,
   },
   {
-    id: "persana",
-    name: "Persana AI",
-    category: "enrichment",
-    authType: "api_key",
-    docsUrl: "https://persana.ai/full-contact-api",
-    capabilities: [
-      "Config-ready only — no public API reference found; endpoints unverified",
-    ],
-    twoWaySync: false,
-  },
-  {
-    id: "clearbit",
-    name: "Clearbit / HubSpot Data Enrichment",
-    category: "enrichment",
-    authType: "api_key",
-    docsUrl: null,
-    capabilities: [
-      "Provider blocked — standalone Clearbit API deprecated after the HubSpot acquisition; enrichment now only inside paid HubSpot (Breeze Intelligence)",
-    ],
-    twoWaySync: false,
-  },
-  {
     id: "clay",
     name: "Clay",
     category: "enrichment",
@@ -169,41 +147,9 @@ export const ENRICHMENT_PROVIDER_DEFINITIONS: ProviderDefinition[] = [
     docsUrl: "https://support.rb2b.com/",
     capabilities: [
       "Webhook-only visitor identification (no pull API)",
-      "Maps inbound visitor payloads onto lead fields",
+      "Maps inbound visitor payloads onto lead fields (once a receiver route exists — none exists yet, so no visitor data can arrive today)",
       "US traffic only",
-    ],
-    twoWaySync: false,
-  },
-  {
-    id: "factors",
-    name: "Factors.ai",
-    category: "enrichment",
-    authType: "api_key",
-    docsUrl: "https://help.factors.ai/en/",
-    capabilities: [
-      "Config-ready only — Factors API reference not verified; endpoints unverified",
-    ],
-    twoWaySync: false,
-  },
-  {
-    id: "trigify",
-    name: "Trigify",
-    category: "enrichment",
-    authType: "api_key",
-    docsUrl: "https://www.trigify.io/",
-    capabilities: [
-      "Provider blocked — Trigify shut down 22 October 2026; API and signal collection stopped",
-    ],
-    twoWaySync: false,
-  },
-  {
-    id: "weezly",
-    name: "Weezly",
-    category: "enrichment",
-    authType: "api_key",
-    docsUrl: "https://weezly.com/",
-    capabilities: [
-      "Not implemented — no public developer API found",
+      "No inbound receiver route exists yet; pull enrichment is not offered",
     ],
     twoWaySync: false,
   },

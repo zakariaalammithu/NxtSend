@@ -64,6 +64,15 @@ export function createFakeLeadsRepo(): LeadsRepository & { leads: Lead[] } {
   const repo: LeadsRepository & { leads: Lead[] } = {
     leads,
     mode: "demo",
+    async getLeadQuota() {
+      const limit = 10000;
+      return {
+        plan: "growth" as const,
+        limit,
+        used: leads.length,
+        remaining: Math.max(0, limit - leads.length),
+      };
+    },
     async listLeads() {
       return [...leads];
     },
@@ -104,6 +113,12 @@ export function createFakeLeadsRepo(): LeadsRepository & { leads: Lead[] } {
       for (const input of inputs) created.push(await repo.createLead(workspaceId, input));
       return created;
     },
+    async listLeadsPage(workspaceId, opts = {}) {
+      const page = opts.page ?? 1;
+      const pageSize = opts.pageSize ?? 10;
+      const all = leads.filter((l) => l.workspace_id === workspaceId);
+      return { leads: all.slice((page - 1) * pageSize, page * pageSize), total: all.length, page, pageSize };
+    },
     async listTags() {
       return Array.from(new Set(leads.flatMap((l) => l.tags)));
     },
@@ -115,7 +130,7 @@ export function createFakeLeadsRepo(): LeadsRepository & { leads: Lead[] } {
           changed += 1;
         }
       }
-      return changed;
+      return { applied: changed, failed: 0 };
     },
     async deleteTag(_workspaceId, tag) {
       let changed = 0;
@@ -125,7 +140,7 @@ export function createFakeLeadsRepo(): LeadsRepository & { leads: Lead[] } {
           changed += 1;
         }
       }
-      return changed;
+      return { applied: changed, failed: 0 };
     },
     async applyTag(_workspaceId, leadIds, tag) {
       let changed = 0;
@@ -135,7 +150,7 @@ export function createFakeLeadsRepo(): LeadsRepository & { leads: Lead[] } {
           changed += 1;
         }
       }
-      return changed;
+      return { applied: changed, failed: 0 };
     },
     async removeTag(_workspaceId, leadIds, tag) {
       let changed = 0;
@@ -145,7 +160,7 @@ export function createFakeLeadsRepo(): LeadsRepository & { leads: Lead[] } {
           changed += 1;
         }
       }
-      return changed;
+      return { applied: changed, failed: 0 };
     },
   };
   return repo;

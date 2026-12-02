@@ -19,12 +19,20 @@
  * envVars below (required: false — the stored connection is tried
  * first). A provider whose adapter declares no env fallback (CRM
  * providers: stored-credential only) or whose provider is blocked /
- * not implemented (Clearbit, Trigify, Weezly — do not enter
- * credentials) keeps envVars []. Key presence alone never yields
+ * not implemented (Clearbit, Trigify, Weezly) or unsupported
+ * (Persana, Factors — do not enter credentials) keeps envVars []. Key presence alone never yields
  * Connected.
  */
 
 import type { IntegrationDescriptor, IntegrationStatusEntry } from "./types";
+import { NXTSEND_TOOL_MANIFEST } from "@/lib/muse-connector/manifest";
+
+// INT-05: tool counts for the Muse MCP surface, derived from the
+// manifest so they can never go stale again (the old hardcoded
+// figure was wrong: the manifest holds 54 tools — 36 Read, 14 Write,
+// 4 Sensitive write).
+const museToolCount = (classification: string): number =>
+  NXTSEND_TOOL_MANIFEST.filter((t) => t.classification === classification).length;
 
 const VERCEL_HINT =
   "Set it in Vercel → Project → Settings → Environment Variables (or .env.local for local development), then redeploy/restart.";
@@ -310,7 +318,7 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
     category: "AI Assistants",
     tagline: "Meta's Muse personal AI agent — NxtSend is the server in this relationship.",
     description:
-      "Muse.ai is Meta Platforms' Muse — a consumer personal AI agent. There is NO public API for driving a user's Muse agent, and this entry does not claim one. The official integration path is the Muse Connector Platform, and it runs in the opposite direction: NxtSend exposes its own OAuth 2.1 server (authorization code + PKCE S256, Dynamic Client Registration) and a hosted MCP server (Streamable HTTP, 18 tools), and submits them at muse.ai/platform for Meta's review. That surface is IMPLEMENTED in this codebase (src/lib/muse-connector/oauth/, src/app/api/muse/, src/app/api/mcp/, migration 023) and testable today as a Custom Connector — but it has NOT been submitted to Meta and is NOT approved, so it does not appear in Muse's connector directory.",
+      `Muse.ai is Meta Platforms' Muse — a consumer personal AI agent. There is NO public API for driving a user's Muse agent, and this entry does not claim one. The official integration path is the Muse Connector Platform, and it runs in the opposite direction: NxtSend exposes its own OAuth 2.1 server (authorization code + PKCE S256, Dynamic Client Registration) and a hosted MCP server (Streamable HTTP, ${NXTSEND_TOOL_MANIFEST.length} tools), and submits them at muse.ai/platform for Meta's review. That surface is IMPLEMENTED in this codebase (src/lib/muse-connector/oauth/, src/app/api/muse/, src/app/api/mcp/, migration 023) and testable today as a Custom Connector — but it has NOT been submitted to Meta and is NOT approved, so it does not appear in Muse's connector directory.`,
     docsUrl: "https://muse.ai/platform/docs",
     kind: "adapter",
     envVars: [
@@ -320,7 +328,7 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
     ],
     capabilities: [
       "OAuth 2.1 server: authorization code + PKCE (S256 only), refresh-token rotation with reuse detection, RFC 7009 revocation, RFC 7591 Dynamic Client Registration (public clients by default)",
-      "Hosted MCP server (Streamable HTTP, JSON-RPC 2.0): 18 tools — 8 Read, 7 Write, 3 Sensitive write — with per-grant scope enforcement",
+      `Hosted MCP server (Streamable HTTP, JSON-RPC 2.0): ${NXTSEND_TOOL_MANIFEST.length} tools — ${museToolCount("Read")} Read, ${museToolCount("Write")} Write, ${museToolCount("Sensitive write")} Sensitive write — with per-grant scope enforcement`,
       "Per-user grant management: list and revoke your Muse grants from this page (never exposes token values)",
       "Read-only (muse.read) grants offered as the recommended default on the consent screen",
     ],
@@ -518,12 +526,12 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
       "Zapier API calls return 401: the access token is unknown, expired, revoked, bound to another platform's resource (RFC 8707), or the app is in Demo Mode (demo refuses all Zapier tokens with 503).",
       "Zapier API calls return 403: the token's scopes do not cover the call (zapier.read for GETs, zapier.write for mutations) — reconnect with the wider scope.",
       "A grant shows as inactive: its refresh token expired (60 days) or was revoked — reconnect from Zapier to create a fresh grant.",
-      "Webhook deliveries are late or missing: the immediate attempt is best-effort; failed deliveries retry on the daily 06:00 cron (5m → 30m backoff, max 3 attempts, then dead) — a failed delivery may wait up to ~24h for its next retry. Check Zapier Task History and the admin Zapier panel for delivery failures. A 410 from Zapier deactivates the subscription (the Zap is gone).",
+      "Webhook deliveries are late or missing: the immediate attempt is best-effort; failed deliveries retry on the daily 09:00 cron (5m → 30m backoff, max 3 attempts, then dead) — a failed delivery may wait up to ~24h for its next retry. Check Zapier Task History and the admin Zapier panel for delivery failures. A 410 from Zapier deactivates the subscription (the Zap is gone).",
       "LinkedIn replies are refused with 422: by design — no authorized LinkedIn provider exists. Email replies work; LinkedIn steps are never sent.",
       "Files that implement this surface: src/lib/integrations/zapier/ (config, API, outbox, emit, audit), src/app/api/integrations/zapier/ (health, emit, v1/* — 30 routes), integrations/zapier/ (Platform CLI app), supabase/migrations/025–027.",
     ],
     notImplementedNote:
-      "Not published on Zapier: the OAuth + REST + webhook surface is implemented and testable in Zapier's developer platform, but no app has been submitted to Zapier and Zapier has not approved anything. The OAuth grant flow inside Zapier, one live run per trigger/action/search, REST-hook delivery to a real hooks.zapier.com URL, and the cron retry tick are all still PENDING live verification. LinkedIn-send actions are not supported (no authorized LinkedIn provider; the official LinkedIn API exposes no connection-request/DM endpoints to standard developers). There is no drafts endpoint (no draft concept exists in the product) and no templates dropdown (no message-template store exists).",
+      "Not published on Zapier: the OAuth + REST + webhook surface is implemented and testable in Zapier's developer platform, but no app has been submitted to Zapier and Zapier has not approved anything. The OAuth grant flow inside Zapier, one live run per trigger/action/search, REST-hook delivery to a real hooks.zapier.com URL, and the cron retry tick are all still PENDING live verification. LinkedIn-send actions are not supported (no authorized LinkedIn provider; the official LinkedIn API exposes no connection-request/DM endpoints to standard developers). POST /v1/{platform}/messages/draft drafts one outreach message (same orchestration as the MCP adapter) and POST /v1/{platform}/campaigns/{id}/launch launches a draft campaign (wizard validation + LinkedIn-provider guard). There is no templates dropdown (no message-template store exists).",
     verifySupported: false,
   },
   {
@@ -565,12 +573,12 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
       "n8n API calls return 403: the token's/key's scopes do not cover the call (n8n.read for GETs, n8n.write for mutations) — reconnect with the wider scope or create a key with the write scope.",
       "A grant shows as inactive: its refresh token expired (60 days) or was revoked — reconnect from n8n to create a fresh grant.",
       "An API key is lost: it was shown exactly once at creation and cannot be recovered — revoke it and create a new one. Keys are stored as hashes only.",
-      "Webhook deliveries are late or missing: the immediate attempt is best-effort; failed deliveries retry on the daily 06:00 cron (5m → 30m backoff, max 3 attempts, then dead) — a failed delivery may wait up to ~24h for its next retry. Check n8n's workflow executions and the admin n8n panel for delivery failures. A 410 from n8n deactivates the subscription (the workflow/webhook is gone).",
+      "Webhook deliveries are late or missing: the immediate attempt is best-effort; failed deliveries retry on the daily 09:00 cron (5m → 30m backoff, max 3 attempts, then dead) — a failed delivery may wait up to ~24h for its next retry. Check n8n's workflow executions and the admin n8n panel for delivery failures. A 410 from n8n deactivates the subscription (the workflow/webhook is gone).",
       "LinkedIn replies are refused with 422: by design — no authorized LinkedIn provider exists. Email replies work; LinkedIn steps are never sent.",
       "Files that implement this surface: src/lib/integrations/n8n/ (config, API, outbox, emit, audit, api-keys — Worker A, NOT landed at the time of writing), src/app/api/integrations/n8n/ (health, api-keys, webhooks, subscriptions, v1/* — only webhooks + subscriptions landed, Worker B), integrations/n8n-nodes-nxtsend/ (community node — build passes, tests 120/120, 12 workflow templates, Worker C), supabase/migrations/029 (platform discriminator, landed written-not-applied) + 028 (Worker A, NOT landed).",
     ],
     notImplementedNote:
-      "Not published on npm / not verified by n8n: the OAuth + API-key + REST + webhook surface is implemented and testable against a local or self-hosted n8n instance, but the n8n-nodes-nxtsend package has NOT been published on npm and n8n has NOT verified anything — it does not appear in n8n's community-node directory. The OAuth grant flow inside n8n, one live run per node operation, webhook delivery to a real n8n Webhook URL, and the cron retry tick are all still PENDING live verification. The v1 REST API, health endpoint and API-key routes had NOT landed at the time of writing (Worker A). LinkedIn-send actions are not supported (no authorized LinkedIn provider; the official LinkedIn API exposes no connection-request/DM endpoints to standard developers). There is no drafts endpoint (no draft concept exists in the product) and no campaign-launch action (campaigns are draft-only).",
+      "Not published on npm / not verified by n8n: the OAuth + API-key + REST + webhook surface is implemented and testable against a local or self-hosted n8n instance, but the n8n-nodes-nxtsend package has NOT been published on npm and n8n has NOT verified anything — it does not appear in n8n's community-node directory. The OAuth grant flow inside n8n, one live run per node operation, webhook delivery to a real n8n Webhook URL, and the cron retry tick are all still PENDING live verification. The v1 REST API, health endpoint and API-key routes had NOT landed at the time of writing (Worker A). LinkedIn-send actions are not supported (no authorized LinkedIn provider; the official LinkedIn API exposes no connection-request/DM endpoints to standard developers). POST /v1/{platform}/messages/draft drafts one outreach message (same orchestration as the MCP adapter) and POST /v1/{platform}/campaigns/{id}/launch launches a draft campaign (wizard validation + LinkedIn-provider guard).",
     verifySupported: false,
   },
   {
@@ -587,7 +595,7 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
     ],
     capabilities: [
       "Idempotent job processing with execution logs (job_runs)",
-      "Usage rollup + webhook retry handlers are real; follow_up_due is an explicit stub",
+      "Usage rollup + webhook retry handlers are real; follow_up_due is real too (runs the sequence executor over due enrollments)",
     ],
     setupSteps: [
       "Set CRON_SECRET in Vercel (the shipped vercel.json registers a daily cron — Hobby-safe).",
@@ -1632,26 +1640,23 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
     id: "factors",
     name: "Factors.ai",
     category: "Lead Enrichment",
-    tagline: "Config-ready only — Factors API reference not verified; endpoints unverified",
-    description: "Config-ready only — Factors API reference not verified; endpoints unverified. Authenticates with an API key stored encrypted per workspace in integration_connections. The adapter is implemented but has not been live-verified against a real account, so nothing is connected until a credential is stored.",
+    tagline: "Unavailable — no public API: the Factors API reference could not be verified, so no connection can be offered",
+    description: "Unavailable — no public API: the Factors API reference could not be verified, so no connection can be offered for this provider. There is no working connection to offer for this provider.",
     docsUrl: "https://help.factors.ai/en/",
-    kind: "adapter",
-    envVars: [
-      { name: "FACTORS_API_KEY", required: false, visibility: "server-only", purpose: "Server-side env fallback for the Factors.ai credential — the stored encrypted per-workspace connection is tried first. API key (https://help.factors.ai/en/). Config-ready only — the API reference was not verified." + VERCEL_HINT },
-    ],
+    kind: "unsupported",
+    envVars: [],
     capabilities: [
-      "Config-ready only — Factors API reference not verified; endpoints unverified",
+      "Unavailable — no public API: the Factors API reference could not be verified",
     ],
     setupSteps: [
-      "Create the credential in Factors.ai — see the official documentation linked above and the operator guide docs/integrations/providers/enrichment-factors.md.",
-      "Store the credential as this workspace's Factors.ai connection (stored encrypted in integration_connections). The adapter also reads FACTORS_API_KEY from the server environment as a fallback.",
-      "No credential is stored yet, so the status is Not Connected. Add the credential, then check the connection health on this page.",
+      "Nothing to configure — Unavailable — no public API: the Factors API reference could not be verified",
+      "Do not enter credentials for this provider: the adapter refuses every operation and no connection can be established.",
     ],
     troubleshooting: [
-      "Status stays Not Connected: no credential is stored for this workspace yet.",
-      "A stored credential that the provider rejects (401/403) means the key or token is missing, revoked, or lacks access to the endpoint — replace it in the stored connection.",
-      "The Factors.ai API reference was not verified — endpoints are unverified, so the adapter is config-ready only.",
+      "Unavailable — no public API: the Factors API reference could not be verified",
+      "Any 'connected' claim for this provider would be fabricated — report it as a bug.",
     ],
+    notImplementedNote: "Not available: Unavailable — no public API: the Factors API reference could not be verified",
     verifySupported: false,
   },
   {
@@ -1687,34 +1692,31 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
     id: "persana",
     name: "Persana AI",
     category: "Lead Enrichment",
-    tagline: "Config-ready only — no public API reference found; endpoints unverified",
-    description: "Config-ready only — no public API reference found; endpoints unverified. Authenticates with an API key stored encrypted per workspace in integration_connections. The adapter is implemented but has not been live-verified against a real account, so nothing is connected until a credential is stored.",
+    tagline: "Unavailable — no public API: no public API reference could be found, so no connection can be offered",
+    description: "Unavailable — no public API: no public API reference could be found, so no connection can be offered for this provider. There is no working connection to offer for this provider.",
     docsUrl: "https://persana.ai/full-contact-api",
-    kind: "adapter",
-    envVars: [
-      { name: "PERSANA_API_KEY", required: false, visibility: "server-only", purpose: "Server-side env fallback for the Persana AI credential — the stored encrypted per-workspace connection is tried first. API key (https://persana.ai/full-contact-api). Config-ready only — no public API reference found." + VERCEL_HINT },
-    ],
+    kind: "unsupported",
+    envVars: [],
     capabilities: [
-      "Config-ready only — no public API reference found; endpoints unverified",
+      "Unavailable — no public API: no public API reference could be found",
     ],
     setupSteps: [
-      "Create the credential in Persana AI — see the official documentation linked above and the operator guide docs/integrations/providers/enrichment-persana.md.",
-      "Store the credential as this workspace's Persana AI connection (stored encrypted in integration_connections). The adapter also reads PERSANA_API_KEY from the server environment as a fallback.",
-      "No credential is stored yet, so the status is Not Connected. Add the credential, then check the connection health on this page.",
+      "Nothing to configure — Unavailable — no public API: no public API reference could be found",
+      "Do not enter credentials for this provider: the adapter refuses every operation and no connection can be established.",
     ],
     troubleshooting: [
-      "Status stays Not Connected: no credential is stored for this workspace yet.",
-      "A stored credential that the provider rejects (401/403) means the key or token is missing, revoked, or lacks access to the endpoint — replace it in the stored connection.",
-      "No public Persana API reference was found — endpoints are unverified, so the adapter is config-ready only.",
+      "Unavailable — no public API: no public API reference could be found",
+      "Any 'connected' claim for this provider would be fabricated — report it as a bug.",
     ],
+    notImplementedNote: "Not available: Unavailable — no public API: no public API reference could be found",
     verifySupported: false,
   },
   {
     id: "rb2b",
     name: "RB2B",
     category: "Lead Enrichment",
-    tagline: "Webhook-only visitor identification (no pull API)",
-    description: "Webhook-only visitor identification (no pull API) RB2B posts visitor payloads to NxtSend (webhook-only, no pull API) and covers US traffic only. The webhook secret is stored encrypted per workspace in integration_connections.",
+    tagline: "Webhook-only visitor identification (no pull API) — no receiver route exists yet, so no visitor data can arrive today",
+    description: "Webhook-only visitor identification (no pull API) RB2B posts visitor payloads to NxtSend (webhook-only, no pull API) and covers US traffic only. No inbound receiver route exists yet, so no visitor data can arrive today — a signed inbound webhook route still has to be built (RB2B does not support HMAC signature verification on its outgoing webhooks, so the destination URL is treated as the shared secret). The webhook secret is stored encrypted per workspace in integration_connections.",
     docsUrl: "https://support.rb2b.com/",
     kind: "adapter",
     envVars: [
@@ -1722,7 +1724,7 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
     ],
     capabilities: [
       "Webhook-only visitor identification (no pull API)",
-      "Maps inbound visitor payloads onto lead fields",
+      "Maps inbound visitor payloads onto lead fields (once a receiver route exists)",
       "US traffic only",
     ],
     setupSteps: [
@@ -1734,7 +1736,9 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
       "Status stays Not Connected: no credential is stored for this workspace yet.",
       "A stored credential that the provider rejects (401/403) means the key or token is missing, revoked, or lacks access to the endpoint — replace it in the stored connection.",
       "RB2B is webhook-only with no pull API — nothing arrives until RB2B posts a visitor payload, and it covers US traffic only.",
+      "No visitor data can arrive today: no inbound receiver route exists yet. Do not expect leads from RB2B until the receiver route is built.",
     ],
+    notImplementedNote: "Not available: RB2B is webhook-only and no inbound receiver route exists yet, so no visitor data can arrive today. Pull enrichment is not offered.",
     verifySupported: false,
   },
   {
@@ -1762,6 +1766,7 @@ export const INTEGRATION_REGISTRY: IntegrationDescriptor[] = [
     troubleshooting: [
       "Status stays Not Connected: no credential is stored for this workspace yet.",
       "A stored credential that the provider rejects (401/403) means the key or token is missing, revoked, or lacks access to the endpoint — replace it in the stored connection.",
+      "Company enrichment is not offered for SalesQL: the exact organisations endpoint path is not published in SalesQL's API reference, so the adapter refuses to guess a URL rather than invent one.",
     ],
     verifySupported: false,
   },

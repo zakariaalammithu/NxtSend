@@ -227,7 +227,7 @@ function AdminMusePanels() {
  * The Muse Connector Platform path is IMPLEMENTED in this codebase:
  * NxtSend is the server — it exposes an OAuth 2.1 server
  * (src/lib/muse-connector/oauth/, migration 023) and a hosted MCP
- * server (src/app/api/mcp/, 18 tools) that Muse calls into. It has
+ * server (src/app/api/mcp/, 54 tools) that Muse calls into. It has
  * NOT been submitted to Meta and is NOT approved, so it does not
  * appear in Muse's connector directory. There is still no public API
  * for driving a user's Muse agent — this entry must never be

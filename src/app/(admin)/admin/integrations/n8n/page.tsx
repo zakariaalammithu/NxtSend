@@ -140,7 +140,7 @@ function AdminN8nPanels() {
                 : `${data.deliveryCounts.delivered} delivered · ${data.deliveryCounts.failed} failed · ${data.deliveryCounts.dead} dead · ${data.deliveryCounts.pending} pending`}
             </dd>
             <dd className="text-12 text-black-400 mt-0.5">
-              Failed deliveries retry on the daily 06:00 cron (max 3 attempts, then dead) — a failed
+              Failed deliveries retry on the daily 09:00 cron (max 3 attempts, then dead) — a failed
               delivery may wait up to ~24h for its next retry.
             </dd>
           </div>
@@ -233,7 +233,7 @@ function AdminN8nPanels() {
         <h2 className="text-16 font-bold text-white">Recent failed / dead deliveries</h2>
         <p className="text-12 text-black-400 leading-relaxed">
           Deliveries that failed their immediate attempt and are waiting on (or have exhausted)
-          the daily 06:00 cron retry. A 410 from n8n deactivates the subscription (the workflow /
+          the daily 09:00 cron retry. A 410 from n8n deactivates the subscription (the workflow /
           webhook is gone).
         </p>
         {data.recentFailures === null ? (

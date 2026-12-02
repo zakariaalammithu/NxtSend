@@ -10,6 +10,7 @@
 
 import { isConfiguredValue, type ProviderState } from "@/lib/env";
 import { getDataMode, type DataMode } from "@/lib/data/mode";
+import { validateGenericWebhookTargetUrl } from "@/lib/integrations/rest/outbox";
 import { WEBHOOK_EVENT_TYPES, type WebhookEventType } from "./events";
 
 export interface WebhookConfig {
@@ -69,21 +70,24 @@ export function getWebhookState(
   return "connected";
 }
 
-/** URL policy: https everywhere, except localhost for local n8n dev. */
+/**
+ * URL policy (SEC-05): the legacy webhook validator is unified with
+ * the platform validator family — a generic outbound webhook target
+ * follows the generic rule (any public https host; http loopback only
+ * on a local deployment). The old legacy rule allowed ANY https host,
+ * including literal private IPs (169.254.169.254, 192.168.x.x), and
+ * http://localhost unconditionally — even in production. That hole is
+ * closed here: localhost http is allowed only when the deployment
+ * is local (NODE_ENV !== "production"), and private IPs are refused
+ * everywhere. The generic rule deliberately keeps the legacy
+ * acceptance of Zapier catch hooks and of query strings / fragments
+ * (stored targets keep delivering); SSRF protection comes from the
+ * public-host check plus the delivery-time DNS check.
+ *
+ * This is the single validator for the legacy webhook config
+ * (src/app/api/webhooks/config/route.ts) AND for the legacy
+ * delivery path's per-hop re-validation (dispatch.ts).
+ */
 export function validateWebhookUrl(raw: string): { ok: true; url: string } | { ok: false; error: string } {
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return { ok: false, error: "That is not a valid URL." };
-  }
-  const isLocalhost =
-    parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
-  if (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLocalhost)) {
-    return { ok: true, url: parsed.toString() };
-  }
-  return {
-    ok: false,
-    error: "Webhook URLs must be https:// (http:// is allowed only for localhost, e.g. a local n8n instance).",
-  };
+  return validateGenericWebhookTargetUrl(raw);
 }

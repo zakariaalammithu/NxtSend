@@ -6,6 +6,8 @@ import {
   listMuseGrants,
   revokeMuseGrant,
 } from "@/lib/muse-connector/grants";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { museGrantsSchema } from "@/lib/validation/schemas";
 import {
   createSupabaseMuseOAuthStore,
   recordMuseOAuthEvent,
@@ -68,8 +70,16 @@ async function revoke(req: Request) {
   const url = new URL(req.url);
   let clientId = url.searchParams.get("client_id") ?? "";
   if (!clientId) {
-    const body = (await req.json().catch(() => null)) as { client_id?: unknown } | null;
-    if (typeof body?.client_id === "string") clientId = body.client_id;
+    // SEC-07: the optional JSON body `{client_id?}` is validated
+    // when present (256 KiB cap); the body may be empty (allowEmpty)
+    // — the query param above is the other source.
+    const parsedBody = await readValidatedJsonBody(req, museGrantsSchema, {
+      allowEmpty: true,
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    if (typeof parsedBody.data.client_id === "string") {
+      clientId = parsedBody.data.client_id;
+    }
   }
   if (!clientId.trim()) {
     return NextResponse.json(

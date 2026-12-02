@@ -18,10 +18,10 @@
  *  - Workspace isolation: every read/write re-checks the
  *    workspace_id from the token. `updateLead` takes no workspace
  *    param, so ownership is verified via `getLeadById` first.
- *  - Campaigns are created DRAFT ONLY, like the MCP adapter —
- *    there is no server-side wizard launch validation to reuse
- *    (launch checks live in the dashboard wizard), so neither
- *    platform can launch a campaign directly. Pause requires active,
+ *  - Campaigns are created DRAFT ONLY, like the MCP adapter — and
+ *    launched through restLaunchCampaign, which reuses the wizard's
+ *    validateCampaignLaunch (imported, not duplicated) plus the
+ *    LNK-03 LinkedIn-provider guard. Pause requires active,
  *    resume requires paused, stop/archive requires not-already-
  *    archived — the same `requiredFrom` rules the MCP adapter
  *    enforces.
@@ -58,6 +58,13 @@ import type { MuseAccessContext } from "@/lib/muse-connector/oauth/tokens";
 import type { LeadsRepository, CreateLeadInput } from "@/lib/data/leads";
 import { getLeadById, searchLeads } from "@/lib/data/leads";
 import type { CampaignsRepository, CreateCampaignInput, CampaignStepDraft } from "@/lib/data/campaigns";
+import {
+  validateCampaignLaunch,
+  assertLinkedInLaunchAllowed,
+  LINKEDIN_PROVIDER_REQUIRED_CODE,
+  LinkedInProviderRequiredError,
+} from "@/lib/data/campaigns";
+import type { DraftRequest, DraftResult } from "@/lib/ai";
 import type { InboxRepository } from "@/lib/data/inbox";
 import { isValidEmailAddress } from "@/lib/data/inbox";
 import type { AccountsRepository } from "@/lib/data/accounts";
@@ -99,6 +106,8 @@ export interface RestApiDeps {
   emit: (type: WebhookEventType, workspaceId: string, data: Record<string, unknown>) => Promise<void>;
   /** Inbox reply send path (defaults to the real sendInboxReply in the route helper). */
   sendReply: (args: SendReplyArgs) => Promise<ReplyOutcome>;
+  /** AI draft override (tests inject a stub; production uses draftOutreachMessage from @/lib/ai). */
+  draftFn?: (input: DraftRequest) => Promise<DraftResult>;
   getUserLabel: (userId: string) => Promise<{ id: string; email: string | null } | null>;
   getWorkspaceLabel: (workspaceId: string) => Promise<{ id: string; name: string | null } | null>;
   audit: (input: {
@@ -675,6 +684,148 @@ export async function restCampaignAction(
     details: `Campaign "${campaign.name}" ${action}d via ${apiLabel(deps)} API (${from} → ${target}).`,
   });
   return ok({ campaign: serializeCampaign(updated ?? { ...campaign, status: target }) });
+}
+
+// ── message drafting + campaign launch (INT-06) ─────────────────────────
+
+/**
+ * POST /v1/{platform}/messages/draft — drafts one outreach message
+ * with the same orchestration the MCP adapter uses
+ * (draftOutreachMessage from @/lib/ai): demo -> labelled local
+ * sample, no key -> honest not_configured, key -> the selected
+ * provider adapter. The result is text for an editor, never a send
+ * — human review is mandatory by design (reviewRequired: true).
+ * `not_configured` is a data state, not a transport error, so it
+ * still answers 200 with `state: "not_configured"`.
+ */
+export async function restDraftMessage(
+  _ctx: MuseAccessContext,
+  deps: RestApiDeps,
+  body: Record<string, unknown>
+): Promise<RestApiResult> {
+  const channel = body.channel;
+  if (channel !== "email" && channel !== "linkedin") {
+    return err(400, "channel must be one of: email, linkedin.", "invalid_params");
+  }
+  const stepType = typeof body.stepType === "string" ? body.stepType.trim() : "";
+  if (!stepType) {
+    return err(400, "stepType is required.", "invalid_params");
+  }
+  const input: DraftRequest = {
+    channel,
+    stepType,
+    campaignName: typeof body.campaignName === "string" ? body.campaignName : undefined,
+    campaignGoal: typeof body.campaignGoal === "string" ? body.campaignGoal : undefined,
+    existingContent:
+      typeof body.existingContent === "string" ? body.existingContent : undefined,
+    lead: {
+      firstName: typeof body.leadFirstName === "string" ? body.leadFirstName : undefined,
+      company: typeof body.leadCompany === "string" ? body.leadCompany : undefined,
+      jobTitle: typeof body.leadJobTitle === "string" ? body.leadJobTitle : undefined,
+    },
+  };
+  // Server-only AI module is dynamic-imported (provider SDKs);
+  // a test-injected draftFn wins when present (same seam as the
+  // MCP adapter).
+  const draftFn =
+    deps.draftFn ?? (await import("@/lib/ai")).draftOutreachMessage;
+  const result = await draftFn(input);
+  return ok({
+    draft: result.draft,
+    state: result.status,
+    provider: result.provider,
+    aiGenerated: result.aiGenerated,
+    message: result.message,
+    reviewRequired: true,
+  });
+}
+
+/**
+ * POST /v1/{platform}/campaigns/{id}/launch — draft → active.
+ *
+ * Reuses the wizard's validateCampaignLaunch (imported from
+ * @/lib/data/campaigns — the same function the dashboard wizard
+ * calls, so the API and the wizard can never drift apart) plus the
+ * LNK-03 guard assertLinkedInLaunchAllowed (also imported, not
+ * duplicated; the repo's setCampaignStatus enforces it again as
+ * defence-in-depth). Blockers answer 400 with code
+ * "launch_blocked" and the full error list; a LinkedIn-step
+ * campaign with no connected provider answers 422 with code
+ * "linkedin_provider_required". On success the campaign goes
+ * active, the status change is emitted and audited, mirroring
+ * restCampaignAction.
+ */
+export async function restLaunchCampaign(
+  ctx: MuseAccessContext,
+  deps: RestApiDeps,
+  id: string
+): Promise<RestApiResult> {
+  const campaign = await deps.campaigns.getCampaign(ctx.workspaceId, id);
+  if (!campaign) return notFound("Campaign");
+  if (campaign.status !== "draft") {
+    return err(
+      400,
+      `Only a draft campaign can be launched (current status: ${campaign.status}).`,
+      "invalid_params"
+    );
+  }
+  const steps = await deps.campaigns.getCampaignSteps(campaign.id);
+  const enrolledLeadCount = await deps.campaigns.countEnrollments(campaign.id);
+  const others = await deps.campaigns.listCampaigns(ctx.workspaceId);
+  const existingNames = others
+    .filter((c) => c.id !== campaign.id)
+    .map((c) => c.name);
+  const errors = validateCampaignLaunch({
+    name: campaign.name,
+    steps: steps.map((s) => ({
+      step_type: s.step_type,
+      content: s.content,
+      subject: s.subject,
+    })),
+    sender_account_id: campaign.sender_account_id,
+    email_account_id: campaign.email_account_id,
+    enrolledLeadCount,
+    existingNames,
+  });
+  if (errors.length > 0) {
+    return {
+      status: 400,
+      body: { error: errors.join(" "), code: "launch_blocked", errors },
+    };
+  }
+  // LNK-03, at the API layer so it holds for every repository
+  // implementation (the repo enforces it again in setCampaignStatus).
+  try {
+    assertLinkedInLaunchAllowed(steps);
+  } catch (caught) {
+    if (caught instanceof LinkedInProviderRequiredError) {
+      return err(422, caught.message, LINKEDIN_PROVIDER_REQUIRED_CODE);
+    }
+    throw caught;
+  }
+  try {
+    await deps.campaigns.setCampaignStatus(ctx.workspaceId, campaign.id, "active");
+  } catch (caught) {
+    if (caught instanceof LinkedInProviderRequiredError) {
+      return err(422, caught.message, LINKEDIN_PROVIDER_REQUIRED_CODE);
+    }
+    throw caught;
+  }
+  const updated = await deps.campaigns.getCampaign(ctx.workspaceId, campaign.id);
+  await deps.emit("campaign.status_changed", ctx.workspaceId, {
+    source: `${deps.platform.platform}_api`,
+    campaignId: campaign.id,
+    status: "active",
+    previous_status: "draft",
+  });
+  await deps.audit({
+    workspaceId: ctx.workspaceId,
+    actorId: ctx.userId,
+    action: "campaign_status_changed",
+    resource: `${deps.platform.platform}:campaign:${campaign.id}`,
+    details: `Campaign "${campaign.name}" launched via ${apiLabel(deps)} API (draft → active).`,
+  });
+  return ok({ campaign: serializeCampaign(updated ?? { ...campaign, status: "active" }) });
 }
 
 export async function restCampaignPerformance(

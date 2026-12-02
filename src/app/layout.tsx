@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Manrope } from "next/font/google";
 import MetaPixel from "@/components/analytics/MetaPixel";
+import { ToastProvider } from "@/components/ui/Toast";
 import "./globals.css";
 
 const manrope = Manrope({
@@ -72,7 +73,9 @@ export default function RootLayout({
   return (
     <html lang="en" className={manrope.variable}>
       <body className={`${manrope.className} antialiased`}>
-        {children}
+        {/* UI-26: global toast system — one provider for the whole
+            app; any client component calls useToast().toast(). */}
+        <ToastProvider>{children}</ToastProvider>
         {/* Renders nothing unless NEXT_PUBLIC_META_PIXEL_ID is set AND
             the visitor granted marketing consent (see SETUP.md). */}
         <MetaPixel />

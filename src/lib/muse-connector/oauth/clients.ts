@@ -121,24 +121,162 @@ const KNOWN_CALLBACK_HOSTS = new Set([
 ]);
 
 /**
+ * Parses one IPv4 part under the WHATWG URL rules: `0x` prefix =
+ * hex, a leading `0` (more than one digit) = octal, otherwise
+ * decimal. Returns null when the part is not a number at all.
+ */
+function parseIPv4Part(part: string): number | null {
+  if (part.length === 0) return null;
+  let radix = 10;
+  let digits = part;
+  if (/^0x/i.test(part)) {
+    radix = 16;
+    digits = part.slice(2);
+  } else if (part.length > 1 && part.startsWith("0")) {
+    radix = 8;
+    digits = part.slice(1);
+  }
+  if (!/^[0-9a-fA-F]+$/.test(digits)) return null;
+  const value = parseInt(digits, radix);
+  if (!Number.isSafeInteger(value) || value < 0) return null;
+  return value;
+}
+
+/**
+ * Normalises an IPv4 hostname to its four octets, including the
+ * non-decimal and shorthand forms the WHATWG URL parser accepts
+ * (`http://2130706433/` → 127.0.0.1, `http://0x7f.0.0.1/`,
+ * `http://0177.0.0.1/`, `http://127.1/`). Returns null when the
+ * host is not an IPv4 literal at all (a DNS name, or a numeric
+ * dotted string that overflows, e.g. `999.1.2.3`).
+ */
+function normalizeIPv4(host: string): [number, number, number, number] | null {
+  let parts = host.split(".");
+  if (parts.length === 0 || parts.length > 4) return null;
+  if (parts.length > 1 && parts[parts.length - 1] === "") parts = parts.slice(0, -1);
+  if (parts.length === 0) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    const value = parseIPv4Part(part);
+    if (value === null) return null;
+    nums.push(value);
+  }
+  for (let i = 0; i < nums.length - 1; i++) {
+    if (nums[i] > 255) return null;
+  }
+  // The last part holds the remaining octets (1 part → 4 octets,
+  // 2 parts → 3, 3 parts → 2, 4 parts → 1).
+  const last = nums[nums.length - 1];
+  if (last >= Math.pow(256, 5 - nums.length)) return null;
+  const out: number[] = nums.slice(0, -1);
+  const rest = last;
+  const remaining = 4 - out.length;
+  for (let i = remaining - 1; i >= 0; i--) {
+    out.push(Math.floor(rest / Math.pow(256, i)) % 256);
+  }
+  return out as [number, number, number, number];
+}
+
+/** True when an IPv4 address is in a private / reserved range. */
+function isPrivateIPv4(octets: [number, number, number, number]): boolean {
+  const [a, b] = octets;
+  if (a === 0) return true; // 0.0.0.0/8 ("this network")
+  if (a === 10) return true; // 10/8
+  if (a === 127) return true; // 127/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254/16 link-local
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16/12
+  if (a === 192 && b === 168) return true; // 192.168/16
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64/10 CGNAT
+  return false;
+}
+
+/** Parses an IPv6 literal (bracketed or bare, `::` compressed, with
+ *  an optional embedded IPv4 tail) to its 16 bytes, or null. */
+function parseIPv6(host: string): Uint8Array | null {
+  if (!host.includes(":")) return null;
+  let h = host;
+  let tail: number[] | null = null;
+  const lastColon = h.lastIndexOf(":");
+  const lastPart = h.slice(lastColon + 1);
+  if (lastPart.includes(".")) {
+    const v4 = normalizeIPv4(lastPart);
+    if (!v4) return null;
+    tail = [(v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]];
+    h = h.slice(0, lastColon);
+  }
+  const halves = h.split("::");
+  if (halves.length > 2) return null;
+  const parseGroups = (groups: string[]): number[] | null => {
+    const out: number[] = [];
+    for (const g of groups) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return null;
+      out.push(parseInt(g, 16));
+    }
+    return out;
+  };
+  const left = halves[0] === "" ? [] : halves[0].split(":");
+  const right =
+    halves.length === 2 ? (halves[1] === "" ? [] : halves[1].split(":")) : [];
+  const l = parseGroups(left);
+  if (!l) return null;
+  const r = parseGroups(right);
+  if (!r) return null;
+  const tailCount = tail ? tail.length : 0;
+  let groups: number[];
+  if (halves.length === 1) {
+    if (l.length + tailCount !== 8) return null;
+    groups = [...l, ...(tail ?? [])];
+  } else {
+    const total = l.length + r.length + tailCount;
+    if (total >= 8) return null;
+    groups = [...l, ...new Array<number>(8 - total).fill(0), ...r, ...(tail ?? [])];
+  }
+  const bytes = new Uint8Array(16);
+  groups.forEach((g, i) => {
+    bytes[i * 2] = (g >> 8) & 0xff;
+    bytes[i * 2 + 1] = g & 0xff;
+  });
+  return bytes;
+}
+
+/** True when an IPv6 address is loopback, unspecified, ULA, link-local, or an IPv4-mapped private address. */
+function isPrivateIPv6(bytes: Uint8Array): boolean {
+  if (bytes.every((b) => b === 0)) return true; // ::
+  if (bytes.slice(0, 15).every((b) => b === 0) && bytes[15] === 1) return true; // ::1
+  if (bytes[0] === 0xfc || bytes[0] === 0xfd) return true; // fc00::/7 ULA
+  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return true; // fe80::/10 link-local
+  // ::ffff:a.b.c.d — judge the embedded IPv4 address.
+  if (
+    bytes.slice(0, 10).every((b) => b === 0) &&
+    bytes[10] === 0xff &&
+    bytes[11] === 0xff
+  ) {
+    return isPrivateIPv4([bytes[12], bytes[13], bytes[14], bytes[15]]);
+  }
+  return false;
+}
+
+/**
  * True when a hostname is localhost or a private / link-local /
  * loopback IP (IPv4 10/8, 172.16/12, 192.168/16, 127/8,
- * 169.254/16, 0.0.0.0; IPv6 ::1). n8n callbacks on such hosts are
- * refused in production — an n8n instance the user connects must
- * be reachable on a public host.
+ * 169.254/16, 0.0.0.0/8, CGNAT 100.64/10; IPv6 ::1, ::,
+ * fc00::/7 ULA, fe80::/10 link-local, ::ffff:<private-v4>).
+ * Non-decimal IPv4 encodings are normalised first, so
+ * `2130706433`, `0x7f.0.0.1`, `0177.0.0.1` and `127.1` all read
+ * as 127.0.0.1. A DNS name is never private by this check — the
+ * delivery-time DNS resolution (see
+ * src/lib/integrations/rest/outbox.ts) judges resolved addresses.
+ * n8n callbacks on such hosts are refused in production — an n8n
+ * instance the user connects must be reachable on a public host.
  */
 export function isPrivateOrLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host === "::1" || host === "0.0.0.0") return true;
-  const parts = host.split(".").map((p) => Number(p));
-  if (parts.length === 4 && parts.every((p) => Number.isInteger(p) && p >= 0 && p <= 255)) {
-    const [a, b] = parts;
-    if (a === 10) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    return false;
+  if (host === "localhost" || host === "localhost.") return true;
+  const v4 = normalizeIPv4(host);
+  if (v4) return isPrivateIPv4(v4);
+  if (host.includes(":")) {
+    const v6 = parseIPv6(host);
+    if (v6) return isPrivateIPv6(v6);
   }
   return false;
 }

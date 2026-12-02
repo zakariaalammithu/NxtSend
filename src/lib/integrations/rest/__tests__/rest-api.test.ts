@@ -39,6 +39,8 @@ import {
   restScheduleFollowUp,
   restCancelFollowUp,
   restGetSequenceExecutionStatus,
+  restDraftMessage,
+  restLaunchCampaign,
   parseListParams,
 } from "../api";
 import type { MuseAccessContext } from "@/lib/muse-connector/oauth/tokens";
@@ -378,5 +380,135 @@ describe("parseListParams", () => {
     expect(parseListParams(new URLSearchParams("limit=abc")).error?.status).toBe(400);
     expect(parseListParams(new URLSearchParams("after=not-a-date")).error?.status).toBe(400);
     expect(parseListParams(new URLSearchParams("limit=10")).limit).toBe(10);
+  });
+});
+
+// ── message draft + campaign launch (INT-06) ────────────────────────────
+
+describe("restDraftMessage", () => {
+  it("drafts through the injected draftFn and marks review required", async () => {
+    const h = harness();
+    h.deps.draftFn = async (input) => ({
+      status: "ok",
+      provider: "openai",
+      draft: `Hi ${input.lead?.firstName ?? "there"} — draft for ${input.campaignName ?? "campaign"}.`,
+      aiGenerated: true,
+      message: "Draft generated.",
+    });
+    const res = await restDraftMessage(ctx(), h.deps, {
+      channel: "email",
+      stepType: "email",
+      campaignName: "Q1 Outreach",
+      leadFirstName: "Ada",
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.draft).toContain("Ada");
+    expect(res.body.state).toBe("ok");
+    expect(res.body.reviewRequired).toBe(true);
+    expect(res.body.aiGenerated).toBe(true);
+  });
+
+  it("400s on a bad channel or a missing stepType (draftFn never called)", async () => {
+    const h = harness();
+    let called = false;
+    h.deps.draftFn = async () => {
+      called = true;
+      return { status: "simulated", provider: null, draft: "x", aiGenerated: false, message: "Demo draft." };
+    };
+    expect((await restDraftMessage(ctx(), h.deps, { channel: "sms", stepType: "email" })).status).toBe(400);
+    expect((await restDraftMessage(ctx(), h.deps, { channel: "email" })).status).toBe(400);
+    expect(called).toBe(false);
+  });
+});
+
+describe("restLaunchCampaign", () => {
+  async function seedLaunchable(h: Harness) {
+    const campaign = makeCampaign({
+      workspace_id: WS_A,
+      status: "draft",
+      type: "email",
+    });
+    // makeCampaign drops the account fields — set them directly.
+    campaign.email_account_id = "acct_email_1";
+    h.campaigns.campaigns.push(campaign);
+    await h.campaigns.replaceCampaignSteps(campaign.id, [
+      { step_type: "email", delay_hours: 0, subject: "Hello", content: "Hi there." },
+    ]);
+    const lead = makeLead({ workspace_id: WS_A, email: "lead@example.com" });
+    h.leads.leads.push(lead);
+    await h.campaigns.enrollLeads(WS_A, campaign.id, [lead.id]);
+    return campaign;
+  }
+
+  it("launches a valid draft campaign: active + emit + audit", async () => {
+    const h = harness();
+    const campaign = await seedLaunchable(h);
+    const res = await restLaunchCampaign(ctx(), h.deps, campaign.id);
+    expect(res.status).toBe(200);
+    expect((res.body.campaign as { status: string }).status).toBe("active");
+    expect(h.emitted).toContainEqual(
+      expect.objectContaining({ type: "campaign.status_changed", data: expect.objectContaining({ status: "active" }) })
+    );
+    expect(h.audits).toContainEqual({
+      action: "campaign_status_changed",
+      resource: `n8n:campaign:${campaign.id}`,
+    });
+  });
+
+  it("400s launch_blocked with the full error list (no steps, no enrollment)", async () => {
+    const h = harness();
+    const campaign = makeCampaign({ workspace_id: WS_A, status: "draft", type: "email" });
+    h.campaigns.campaigns.push(campaign);
+    const res = await restLaunchCampaign(ctx(), h.deps, campaign.id);
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("launch_blocked");
+    const errors = res.body.errors as string[];
+    expect(errors.join(" ")).toMatch(/at least one step/);
+    expect(errors.join(" ")).toMatch(/No leads are enrolled/);
+  });
+
+  it("400s launch_blocked when an email sequence has no email account", async () => {
+    const h = harness();
+    const campaign = makeCampaign({ workspace_id: WS_A, status: "draft", type: "email" });
+    h.campaigns.campaigns.push(campaign);
+    await h.campaigns.replaceCampaignSteps(campaign.id, [
+      { step_type: "email", delay_hours: 0, subject: "Hello", content: "Hi there." },
+    ]);
+    const lead = makeLead({ workspace_id: WS_A, email: "e2@example.com" });
+    h.leads.leads.push(lead);
+    await h.campaigns.enrollLeads(WS_A, campaign.id, [lead.id]);
+    const res = await restLaunchCampaign(ctx(), h.deps, campaign.id);
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("launch_blocked");
+    expect((res.body.errors as string[]).join(" ")).toMatch(/no email account/);
+  });
+
+  it("422s linkedin_provider_required for a LinkedIn-step campaign (no provider connected in this build)", async () => {
+    const h = harness();
+    const campaign = makeCampaign({
+      workspace_id: WS_A,
+      status: "draft",
+      type: "linkedin",
+    });
+    campaign.sender_account_id = "acct_li_1";
+    h.campaigns.campaigns.push(campaign);
+    await h.campaigns.replaceCampaignSteps(campaign.id, [
+      { step_type: "linkedin_message", delay_hours: 0, content: "Hi — connecting." },
+    ]);
+    const lead = makeLead({ workspace_id: WS_A, email: "li@example.com" });
+    h.leads.leads.push(lead);
+    await h.campaigns.enrollLeads(WS_A, campaign.id, [lead.id]);
+    const res = await restLaunchCampaign(ctx(), h.deps, campaign.id);
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe("linkedin_provider_required");
+    expect((await h.campaigns.getCampaign(WS_A, campaign.id))?.status).toBe("draft");
+  });
+
+  it("400s when the campaign is not a draft, 404s when unknown", async () => {
+    const h = harness();
+    const active = makeCampaign({ workspace_id: WS_A, status: "active" });
+    h.campaigns.campaigns.push(active);
+    expect((await restLaunchCampaign(ctx(), h.deps, active.id)).status).toBe(400);
+    expect((await restLaunchCampaign(ctx(), h.deps, "nope")).status).toBe(404);
   });
 });

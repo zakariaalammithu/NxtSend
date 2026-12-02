@@ -108,6 +108,12 @@ export default function EmailPage() {
   const [mode, setMode] = useState<"demo" | "supabase">("demo");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // UI-11: the "Queue & Workers" link goes to an admin-only page
+  // (Admin → System → Queue & Workers). It is shown only when the
+  // admin-gated GET /api/admin/queue answers 200 for this session —
+  // a non-admin is refused by resolveAdminGate. Fail closed: on any
+  // error the link stays hidden (the page itself is unaffected).
+  const [isAdmin, setIsAdmin] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -155,6 +161,20 @@ export default function EmailPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/admin/queue")
+      .then((r) => {
+        if (!cancelled && r.ok) setIsAdmin(true);
+      })
+      .catch(() => {
+        /* non-admins (and failures) simply do not get the link */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -254,10 +274,12 @@ export default function EmailPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2 shrink-0">
-          <Link href="/admin/system/queue" className="btn-secondary !py-2 !px-3 text-13">
-            <Clock className="w-4 h-4" /> Queue &amp; Workers
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </Link>
+          {isAdmin ? (
+            <Link href="/admin/system/queue" className="btn-secondary !py-2 !px-3 text-13">
+              <Clock className="w-4 h-4" /> Queue &amp; Workers
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </Link>
+          ) : null}
           <Link
             href="/dashboard/integrations/resend"
             className="btn-secondary !py-2 !px-3 text-13"

@@ -37,9 +37,15 @@
  */
 
 import { randomBytes } from "crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { generateId } from "@/lib/utils";
 import { buildSignatureHeader } from "@/lib/webhooks/signing";
+import {
+  decryptStoredWebhookSecret,
+  encryptStoredWebhookSecret,
+} from "@/lib/webhooks/store";
+import { TokenVaultError } from "@/lib/oauth/crypto";
 import {
   isLocalDeployment,
   isPrivateOrLoopbackHost,
@@ -228,6 +234,192 @@ export function validatePlatformTargetUrl(
   return { ok: true, url: parsed.toString() };
 }
 
+/**
+ * Validates a GENERIC outbound webhook target URL (the legacy
+ * `webhooks` integration): any public https host — including a
+ * Zapier catch hook or an n8n webhook — with http loopback only on
+ * a local deployment. Unlike the per-platform validator it has no
+ * platform-host exclusion (a generic webhook MAY point at Zapier)
+ * and it allows query strings / fragments (the legacy validator
+ * always did, so stored targets keep delivering). The SSRF hole
+ * the legacy validator had — any https host including literal
+ * private IPs, and http://localhost unconditionally — is closed by
+ * the public-host check here plus the delivery-time DNS check in
+ * fetchWithSsrfGuard.
+ */
+export function validateGenericWebhookTargetUrl(
+  raw: string
+): { ok: true; url: string } | { ok: false; error: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { ok: false, error: "target_url is not a valid URL." };
+  }
+  if (parsed.protocol === "http:") {
+    if (!isLocalDeployment()) {
+      return {
+        ok: false,
+        error: "target_url must use https (http loopback is allowed only on a local deployment).",
+      };
+    }
+    if (parsed.hostname !== "localhost" && parsed.hostname !== "127.0.0.1") {
+      return { ok: false, error: "target_url must use https." };
+    }
+    return { ok: true, url: parsed.toString() };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, error: "target_url must use https." };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return { ok: false, error: "target_url must have a host." };
+  if (isPrivateOrLoopbackHost(host)) {
+    return {
+      ok: false,
+      error: "target_url must be a public host (localhost and private IPs are not allowed).",
+    };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+// ── SSRF-guarded delivery fetch (SEC-05) ────────────────────────────────────
+
+/** Cap on redirect hops followed during one delivery. */
+export const SSRF_MAX_REDIRECTS = 5;
+
+/**
+ * Resolves a hostname to its addresses. Injectable so tests never
+ * touch real DNS; the default is the real resolver.
+ */
+export type DnsResolver = (hostname: string) => Promise<string[]>;
+
+export const defaultDnsResolver: DnsResolver = async (hostname) => {
+  const results = await dnsLookup(hostname, { all: true, verbatim: true });
+  return results.map((r) => r.address);
+};
+
+export interface SsrfGuardDeps {
+  fetchFn?: typeof fetch;
+  /** DNS resolver (default: real DNS). Tests inject a stub. */
+  resolveHost?: DnsResolver;
+  /**
+   * Per-hop URL validator (the platform validator for platform
+   * deliveries, the unified webhook validator for legacy ones).
+   * Omitted = no string-level re-validation (DNS check still runs).
+   */
+  validateUrl?: (url: string) => { ok: true; url: string } | { ok: false; error: string };
+  maxRedirects?: number;
+}
+
+export type SsrfFetchResult =
+  | { ok: true; response: Response }
+  | { ok: false; error: string };
+
+/**
+ * SSRF-guarded fetch for outbound webhook delivery (SEC-05).
+ *
+ *   - `redirect: "manual"` — redirects are followed explicitly,
+ *     at most SSRF_MAX_REDIRECTS hops, and EVERY hop is
+ *     re-validated with the same URL validator and re-resolved
+ *     through DNS before it is fetched. A public URL that 302s to
+ *     a private IP (or to a URL the validator refuses) is never
+ *     followed.
+ *   - Resolve-and-check at delivery time, per hop: every address
+ *     the hostname resolves to must be public
+ *     (isPrivateOrLoopbackHost — literal private IPs, IPv6 ULA /
+ *     link-local, CGNAT, non-decimal encodings). A hostname that
+ *     fails to resolve, resolves to nothing, or resolves to any
+ *     private/reserved address refuses the delivery (fail closed).
+ *     This closes the subscribe-time gap: a hostname that was
+ *     public when the subscription was created but now resolves
+ *     privately (DNS rebinding) is refused at delivery.
+ *   - The same request (method + headers + body) is re-sent to
+ *     each hop: a webhook receiver expects the signed payload, and
+ *     no credential header is ever attached (the only auth is the
+ *     per-subscription HMAC signature header, which the receiver
+ *     verifies against the shared secret).
+ *
+ * Honest limit: this checks the resolution immediately before the
+ * request — it is not a socket-level pin. The fetch still
+ * re-resolves the hostname at connect time, so a DNS answer that
+ * changes between the check and the connect (a sub-second
+ * rebinding window) is not caught. A true pin needs a custom
+ * dispatcher (undici Agent with a pinned `lookup`); undici is not
+ * a direct dependency of this repo, so that is a follow-up, not
+ * silently claimed here.
+ */
+export async function fetchWithSsrfGuard(
+  url: string,
+  init: RequestInit,
+  deps: SsrfGuardDeps
+): Promise<SsrfFetchResult> {
+  const resolveHost = deps.resolveHost ?? defaultDnsResolver;
+  const maxRedirects = deps.maxRedirects ?? SSRF_MAX_REDIRECTS;
+  let current = url;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (deps.validateUrl) {
+      const checked = deps.validateUrl(current);
+      if (!checked.ok) return { ok: false, error: checked.error };
+      current = checked.url;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(current);
+    } catch {
+      return { ok: false, error: "Target URL is not a valid URL — delivery refused." };
+    }
+    let addresses: string[];
+    try {
+      addresses = await resolveHost(parsed.hostname);
+    } catch {
+      return {
+        ok: false,
+        error: `Could not resolve ${parsed.hostname} — delivery refused.`,
+      };
+    }
+    if (addresses.length === 0) {
+      return {
+        ok: false,
+        error: `Could not resolve ${parsed.hostname} — delivery refused.`,
+      };
+    }
+    if (addresses.some((a) => isPrivateOrLoopbackHost(a))) {
+      return {
+        ok: false,
+        error: `Target ${parsed.hostname} resolves to a private or loopback address — delivery refused.`,
+      };
+    }
+    let res: Response;
+    try {
+      res = await (deps.fetchFn ?? fetch)(current, { ...init, redirect: "manual" });
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "network error" };
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const location =
+        typeof res.headers?.get === "function" ? res.headers.get("location") : null;
+      if (!location) return { ok: true, response: res };
+      if (hop === maxRedirects) {
+        return {
+          ok: false,
+          error: `Too many redirects (max ${SSRF_MAX_REDIRECTS}) — delivery refused.`,
+        };
+      }
+      try {
+        current = new URL(location, current).toString();
+      } catch {
+        return { ok: false, error: "Redirect Location is not a valid URL — delivery refused." };
+      }
+      continue;
+    }
+    return { ok: true, response: res };
+  }
+  return {
+    ok: false,
+    error: `Too many redirects (max ${SSRF_MAX_REDIRECTS}) — delivery refused.`,
+  };
+}
+
 // ── In-memory store (tests + Demo Mode process store) ───────────────────────
 
 export class InMemoryPlatformStore implements PlatformWebhookStore {
@@ -240,6 +432,10 @@ export class InMemoryPlatformStore implements PlatformWebhookStore {
     this.platform = platform;
   }
 
+  // SEC-06 note: this store holds the secret in cleartext IN MEMORY
+  // ONLY (demo mode + tests). Nothing here is ever persisted — the
+  // Supabase store (createPlatformStore) encrypts before writing.
+  // Demo subscriptions are labelled simulated and never delivered.
   async createSubscription(row: {
     workspace_id: string;
     user_id: string;
@@ -387,7 +583,10 @@ function rowToSubscription(row: Row): PlatformWebhookSubscription {
     user_id: String(row.user_id),
     event: String(row.event) as WebhookEventType,
     target_url: String(row.target_url),
-    secret: String(row.secret ?? ""),
+    // SEC-06: the column holds AES-256-GCM ciphertext for rows
+    // written after this change (legacy plaintext rows pass through
+    // until re-saved); delivery signing needs the usable value.
+    secret: decryptStoredWebhookSecret(String(row.secret ?? "")),
     active: Boolean(row.active),
     // Preserve the stored platform (Zapier, n8n, Make, Pabbly,
     // Albato, Activepieces); legacy rows without a platform fall
@@ -424,6 +623,11 @@ export function createPlatformStore(
   return {
     platform,
     async createSubscription(row) {
+      // SEC-06: encrypt the per-subscription HMAC secret before
+      // storage (AES-256-GCM, TOKEN_ENCRYPTION_KEY). Throws
+      // TokenVaultError when the vault key is unset/malformed —
+      // subscribePlatformWebhook maps that to a 503; a plaintext
+      // fallback is never written.
       const { data, error } = await admin
         .from("zapier_webhook_subscriptions")
         .insert({
@@ -431,7 +635,7 @@ export function createPlatformStore(
           user_id: row.user_id,
           event: row.event,
           target_url: row.target_url,
-          secret: row.secret,
+          secret: encryptStoredWebhookSecret(row.secret),
           platform: row.platform ?? platform,
           active: true,
         })
@@ -734,14 +938,26 @@ export async function subscribePlatformWebhook(
   if (duplicate) {
     return { ok: true, subscription: publicPlatformSubscription(duplicate) };
   }
-  const created = await store.createSubscription({
-    workspace_id: workspaceId,
-    user_id: userId,
-    event: input.event,
-    target_url: checked.url,
-    secret: generateWebhookSecret(),
-    platform,
-  });
+  // SEC-06: the store encrypts the generated secret at insert time.
+  // When the vault key is not configured the insert throws
+  // TokenVaultError — surface it as a 503 (configuration error),
+  // never as a plaintext write and never as a bare 500.
+  let created: PlatformWebhookSubscription;
+  try {
+    created = await store.createSubscription({
+      workspace_id: workspaceId,
+      user_id: userId,
+      event: input.event,
+      target_url: checked.url,
+      secret: generateWebhookSecret(),
+      platform,
+    });
+  } catch (err) {
+    if (err instanceof TokenVaultError) {
+      return { ok: false, status: 503, error: err.message, code: "vault_not_configured" };
+    }
+    throw err;
+  }
   return { ok: true, subscription: publicPlatformSubscription(created) };
 }
 
@@ -794,6 +1010,8 @@ export type PlatformAttemptResult = ZapierAttemptResult;
 export interface PlatformDeliveryAttemptDeps {
   store: ZapierSubscriptionStore & ZapierOutboxStore;
   fetchFn?: typeof fetch;
+  /** DNS resolver for the SSRF guard (default: real DNS). Tests inject a stub. */
+  resolveHost?: DnsResolver;
   now?: () => Date;
 }
 
@@ -832,22 +1050,47 @@ export async function attemptPlatformDelivery(
   const timestamp = Math.floor(now.getTime() / 1000);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), DELIVERY_TIMEOUT_MS);
+  // The delivery row usually carries its platform (platform store);
+  // a legacy Zapier row has none and is a Zapier delivery by shape.
+  const deliveryPlatform: RestPlatform = isRestPlatform(
+    (delivery as { platform?: unknown }).platform
+  )
+    ? ((delivery as unknown as { platform: RestPlatform }).platform)
+    : "zapier";
   let outcome: { ok: true } | { ok: false; status?: number; error: string };
   try {
-    const res = await fetchFn(sub.target_url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-NxtSend-Event": delivery.event,
-        "X-NxtSend-Timestamp": String(timestamp),
-        "X-NxtSend-Signature": buildSignatureHeader(sub.secret, timestamp, rawBody),
+    // SSRF-guarded delivery (SEC-05): manual redirects with
+    // per-hop re-validation + delivery-time DNS checks. A refused
+    // guard is a failed attempt (backoff / dead-letter), never a
+    // silent drop — the error is recorded on the delivery row.
+    const guarded = await fetchWithSsrfGuard(
+      sub.target_url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-NxtSend-Event": delivery.event,
+          "X-NxtSend-Timestamp": String(timestamp),
+          "X-NxtSend-Signature": buildSignatureHeader(sub.secret, timestamp, rawBody),
+        },
+        body: rawBody,
+        signal: controller.signal,
       },
-      body: rawBody,
-      signal: controller.signal,
-    });
-    if (res.status >= 200 && res.status < 300) outcome = { ok: true };
-    else if (res.status === 410) outcome = { ok: false, status: 410, error: "Receiver responded HTTP 410 (subscription gone)." };
-    else outcome = { ok: false, status: res.status, error: `Receiver responded HTTP ${res.status}` };
+      {
+        fetchFn,
+        resolveHost: deps.resolveHost,
+        validateUrl: (u) => validatePlatformTargetUrl(deliveryPlatform, u),
+      }
+    );
+    if (!guarded.ok) {
+      outcome = { ok: false, error: guarded.error };
+    } else {
+      const res = guarded.response;
+      if (res.status >= 200 && res.status < 300) outcome = { ok: true };
+      else if (res.status === 410)
+        outcome = { ok: false, status: 410, error: "Receiver responded HTTP 410 (subscription gone)." };
+      else outcome = { ok: false, status: res.status, error: `Receiver responded HTTP ${res.status}` };
+    }
   } catch (err) {
     outcome = { ok: false, error: err instanceof Error ? err.message : "network error" };
   } finally {

@@ -3,7 +3,6 @@ import { SectionGlow } from "@/components/marketing/SectionGlow";
 import type { Metadata } from "next";
 import {
   ArrowRight,
-  ArrowUpRight,
   Check,
   ShieldCheck,
   MessageCircle,
@@ -16,90 +15,12 @@ export const metadata: Metadata = {
     "Work through the NxtSend Academy syllabus: account setup, audience targeting, message writing, follow-up sequences, inbox habits and reading your campaign results.",
 };
 
-/* ──────────────────────────────────────────────────────────────────────── */
-/* More-resources cards. Two of these cards lead to /contact — help   */
-/* and documentation are routed through the contact page, the same    */
-/* target the app's Footer uses. The third card is a direct route to  */
-/* the NxtSend team.                                                  */
-/* ──────────────────────────────────────────────────────────────────────── */
-const resources = [
-  {
-    title: "Help Center",
-    description:
-      "Guides for getting set up, answers to everyday questions, and help when something does not behave as expected.",
-    href: "/contact",
-  },
-  {
-    title: "API Docs",
-    description: "Connect your own tools to NxtSend and work with the public API.",
-    href: "/contact",
-  },
-  {
-    title: "Talk to our team",
-    description: "Questions the lessons do not cover? Send us a message and we will point you in the right direction.",
-    href: "/contact",
-  },
-];
-
-/** Link glyph (inline SVG path). */
-function LinkIcon({ className }: { className?: string }) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      fill="currentColor"
-      viewBox="0 0 256 256"
-      className={className}
-      aria-hidden="true"
-    >
-      <path d="M165.66 90.34a8 8 0 0 1 0 11.32l-64 64a8 8 0 0 1-11.32-11.32l64-64a8 8 0 0 1 11.32 0M215.6 40.4a56 56 0 0 0-79.2 0l-30.06 30.05a8 8 0 0 0 11.32 11.32l30.06-30a40 40 0 0 1 56.57 56.56l-30.07 30.06a8 8 0 0 0 11.31 11.32l30.07-30.11a56 56 0 0 0 0-79.2m-77.26 133.82-30.06 30.06a40 40 0 1 1-56.56-56.57l30.05-30.05a8 8 0 0 0-11.32-11.32L40.4 136.4a56 56 0 0 0 79.2 79.2l30.06-30.07a8 8 0 0 0-11.32-11.31" />
-    </svg>
-  );
-}
-
 export default function AcademyPage() {
   return (
     <div className="relative overflow-hidden bg-black-900">
       <SectionGlow variant="emerald" />
       {/* Hero + course series (client component) */}
       <AcademySeries />
-
-      {/* ──────────────────────────────────────────────────────────────────── */}
-      {/* MORE RESOURCES (3 cards under a centred heading)                    */}
-      {/* ──────────────────────────────────────────────────────────────────── */}
-      <section className="relative overflow-hidden">
-      <SectionGlow variant="blue" />
-      <div className="mx-auto flex w-full max-w-[1492px] flex-col px-4 py-8 md:px-6 md:py-10 xl:px-24">
-          <div className="mx-auto mt-16 mb-12 flex w-full max-w-[648px] flex-col items-center md:mt-20 xl:mt-28 xl:mb-20">
-            <h2 className="mb-6 text-center text-30 font-semibold text-white last:mb-0 md:text-36 xl:text-54">
-              More resources
-            </h2>
-          </div>
-          <div className="flex flex-wrap justify-center gap-4 md:gap-6">
-            {resources.map((resource) => (
-              <Link
-                key={resource.title}
-                href={resource.href}
-                className="group relative flex h-full w-full flex-col rounded-3xl border border-white/10 p-4 text-left text-white transition-colors hover:bg-white/5 md:w-[calc(50%-12px)] xl:w-[calc(25%-18px)]"
-              >
-                <div className="relative flex flex-1 flex-col">
-                  <div className="mb-6 flex size-11 items-center justify-center rounded-2xl bg-black-800">
-                    <LinkIcon className="size-5" />
-                  </div>
-                  <span className="mb-2 text-18 font-bold">
-                    {resource.title}
-                  </span>
-                  <p className="mb-8 flex-1 text-14 font-medium text-white/70">
-                    {resource.description}
-                  </p>
-                  <div className="relative flex size-9 rounded-xl border border-black-700">
-                    <ArrowUpRight className="m-auto size-4 text-white/20 transition-colors group-hover:text-white" />
-                  </div>
-                </div>
-              </Link>
-            ))}
-          </div>
-        </div>
-      </section>
 
       {/* ──────────────────────────────────────────────────────────────────── */}
       {/* FINAL CTA                                                           */}

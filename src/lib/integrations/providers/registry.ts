@@ -35,6 +35,7 @@ import { COMMUNICATION_PROVIDER_DEFINITIONS } from "./communication/definitions"
 import { PRODUCTIVITY_PROVIDER_DEFINITIONS } from "./productivity/definitions";
 import { AI_MCP_CLIENT_DEFINITIONS } from "./ai/definitions";
 import { CATEGORY_J_PROVIDER_DEFINITIONS } from "./category-j/definitions";
+import { NXTSEND_TOOL_MANIFEST } from "@/lib/muse-connector/manifest";
 
 function withoutId(
   defs: ProviderDefinition[],
@@ -139,7 +140,7 @@ export const PROVIDER_DEFINITIONS: ProviderDefinition[] = [
     docsUrl: "https://muse.ai/platform/docs",
     capabilities: [
       "OAuth 2.1 server: authorization code + PKCE (S256 only), refresh-token rotation with reuse detection, RFC 7009 revocation, RFC 7591 Dynamic Client Registration",
-      "Hosted MCP server (Streamable HTTP, JSON-RPC 2.0): 18 tools with per-grant scope enforcement — implemented, NOT submitted to Meta",
+      `Hosted MCP server (Streamable HTTP, JSON-RPC 2.0): ${NXTSEND_TOOL_MANIFEST.length} tools with per-grant scope enforcement — implemented, NOT submitted to Meta`,
       "Per-user grant management: list and revoke Muse grants (never exposes token values)",
       "Scopes muse.read / muse.write / muse.send — send is a separate tier and never implied by write",
     ],

@@ -568,7 +568,7 @@ export const WEBHOOK_DELIVERY = {
   immediateAttempt: "Best-effort immediate attempt at event time (8s timeout; any non-2xx counts as failed).",
   retrySchedule: "Failed deliveries retry after 5 minutes, then after 30 minutes — up to 3 attempts in total, then dead.",
   cronRetry:
-    "Retries run on the daily 06:00 cron (CRON_SECRET), so a failed delivery may wait up to ~24h for its next retry. A dead delivery gets one more attempt only via the n8n manual retry endpoint (POST /api/integrations/n8n/webhooks/retry, Bearer OAuth write tier).",
+    "Retries run on the daily 09:00 cron (CRON_SECRET), so a failed delivery may wait up to ~24h for its next retry. A dead delivery gets one more attempt only via the n8n manual retry endpoint (POST /api/integrations/n8n/webhooks/retry, Bearer OAuth write tier).",
   deactivate410:
     "A 410 response from the target deactivates the subscription (the workflow/webhook is gone). Subscriptions inactive for more than 30 days are cleaned up.",
   secretNote:

@@ -18,7 +18,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createServerClient, createAdminClient } from "@/lib/supabase/server";
 import { getDataMode, type DataMode } from "@/lib/data/mode";
 import { DEMO_WORKSPACE_ID } from "@/lib/data/workspace";
-import { resolveServerWorkspaceId } from "@/lib/server/workspace";
+import { resolveServerWorkspaceId, isWorkspaceSuspended } from "@/lib/server/workspace";
 
 export type CenterContext =
   | {
@@ -33,7 +33,15 @@ export type CenterContext =
     }
   | { ok: false; response: NextResponse };
 
-export async function resolveCenterContext(): Promise<CenterContext> {
+export async function resolveCenterContext(opts?: {
+  /**
+   * When true, a SUSPENDED workspace is refused here with 403
+   * (ADM-02 write-blocking). Reads must NOT pass forWrite: a
+   * suspended workspace stays readable, only writes are blocked.
+   * The demo workspace is never suspended.
+   */
+  forWrite?: boolean;
+}): Promise<CenterContext> {
   const mode = getDataMode();
 
   if (mode === "demo") {
@@ -93,6 +101,30 @@ export async function resolveCenterContext(): Promise<CenterContext> {
         { status: 400 }
       ),
     };
+  }
+
+  // ADM-02: write paths refuse a suspended workspace (403). The
+  // admin client reads the flag so the check sees the admin's latest
+  // suspend/unsuspend immediately; without a service-role client
+  // the check is skipped (fail-open) rather than wedging writes.
+  if (opts?.forWrite) {
+    const adminClient = createAdminClient();
+    if (
+      adminClient &&
+      (await isWorkspaceSuspended(adminClient, workspaceId))
+    ) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            error:
+              "This workspace is suspended. Writes are blocked until an admin unsuspends it.",
+            code: "workspace_suspended",
+          },
+          { status: 403 }
+        ),
+      };
+    }
   }
 
   const { data: membership } = await supabase

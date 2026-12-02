@@ -23,6 +23,7 @@ import {
   asPlatformStore,
   enqueuePlatformEvent,
   attemptPlatformDelivery,
+  type DnsResolver,
   type PlatformWebhookStore,
 } from "./outbox";
 import { buildEventEnvelope, type WebhookEventType } from "./events";
@@ -30,6 +31,8 @@ import { buildEventEnvelope, type WebhookEventType } from "./events";
 export interface EmitPlatformEventDeps {
   store: PlatformWebhookStore;
   fetchFn?: typeof fetch;
+  /** DNS resolver for the SSRF guard (default: real DNS). Tests inject a stub. */
+  resolveHost?: DnsResolver;
 }
 
 export async function emitPlatformEvent(
@@ -44,9 +47,10 @@ export async function emitPlatformEvent(
     for (const delivery of deliveries) {
       // Best-effort immediate attempt: fire-and-forget, never
       // awaited by the mutation, never allowed to throw.
-      void attemptPlatformDelivery({ store: deps.store, fetchFn: deps.fetchFn }, delivery).catch(
-        (err) => console.error("[NxtSend] Platform immediate delivery failed:", err)
-      );
+      void attemptPlatformDelivery(
+        { store: deps.store, fetchFn: deps.fetchFn, resolveHost: deps.resolveHost },
+        delivery
+      ).catch((err) => console.error("[NxtSend] Platform immediate delivery failed:", err));
     }
   } catch (err) {
     console.error("[NxtSend] Platform emit failed (mutation unaffected):", err);
@@ -56,6 +60,8 @@ export async function emitPlatformEvent(
 export interface EmitZapierEventDeps {
   store: ZapierSubscriptionStore & ZapierOutboxStore;
   fetchFn?: typeof fetch;
+  /** DNS resolver for the SSRF guard (default: real DNS). Tests inject a stub. */
+  resolveHost?: DnsResolver;
 }
 
 /** Thin wrapper over emitPlatformEvent (see the module header). */
@@ -69,5 +75,10 @@ export async function emitZapierEvent(
     "platform" in deps.store
       ? (deps.store as PlatformWebhookStore)
       : asPlatformStore(deps.store, "zapier");
-  await emitPlatformEvent({ store, fetchFn: deps.fetchFn }, type, workspaceId, data);
+  await emitPlatformEvent(
+    { store, fetchFn: deps.fetchFn, resolveHost: deps.resolveHost },
+    type,
+    workspaceId,
+    data
+  );
 }

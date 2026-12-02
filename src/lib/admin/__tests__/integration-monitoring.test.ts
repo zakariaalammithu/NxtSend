@@ -43,8 +43,8 @@ describe("PROVIDER_GROUPS", () => {
     expect(new Set(grouped).size).toBe(PROVIDER_DEFINITIONS.length);
   });
 
-  it("has 69 providers and a page slug per group", () => {
-    expect(PROVIDER_DEFINITIONS.length).toBe(69);
+  it("has 64 providers and a page slug per group", () => {
+    expect(PROVIDER_DEFINITIONS.length).toBe(64);
     expect(PROVIDER_GROUPS.map((g) => g.slug).sort()).toEqual([
       "ai",
       "automation",
@@ -237,10 +237,10 @@ describe("disable flags", () => {
 });
 
 describe("demoMonitoringOverview", () => {
-  it("lists all 69 providers with honest empty values and no credential keys", () => {
+  it("lists all 64 providers with honest empty values and no credential keys", () => {
     const overview = demoMonitoringOverview();
-    expect(overview.providers).toHaveLength(69);
-    expect(overview.totals.providers).toBe(69);
+    expect(overview.providers).toHaveLength(64);
+    expect(overview.totals.providers).toBe(64);
     expect(overview.unknownTables).toEqual([]);
     for (const row of overview.providers) {
       // No credential material: no credential-bearing keys, and the

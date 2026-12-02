@@ -176,6 +176,43 @@ describe("n8n redirect URIs", () => {
     expect(isN8nRedirectUri("https://chatgpt.com/connector_platform_oauth_redirect")).toBe(false);
   });
 
+  it("refuses IPv6 private ranges, CGNAT, and non-decimal IPv4 encodings (SEC-18)", () => {
+    // IPv6: ULA fc00::/7, link-local fe80::/10, loopback, unspecified.
+    expect(isPrivateOrLoopbackHost("::1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("[::1]")).toBe(true);
+    expect(isPrivateOrLoopbackHost("::")).toBe(true);
+    expect(isPrivateOrLoopbackHost("fc00::1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("fd12:3456::1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("fe80::1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("febf::1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("fe7f::1")).toBe(false);
+    expect(isPrivateOrLoopbackHost("2001:db8::1")).toBe(false);
+    expect(isPrivateOrLoopbackHost("2606:4700:4700::1111")).toBe(false);
+    // IPv4-mapped IPv6: judge the embedded address.
+    expect(isPrivateOrLoopbackHost("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("::ffff:8.8.8.8")).toBe(false);
+    // CGNAT 100.64.0.0/10.
+    expect(isPrivateOrLoopbackHost("100.64.0.1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("100.127.255.255")).toBe(true);
+    expect(isPrivateOrLoopbackHost("100.128.0.1")).toBe(false);
+    expect(isPrivateOrLoopbackHost("100.63.0.1")).toBe(false);
+    // 0.0.0.0/8.
+    expect(isPrivateOrLoopbackHost("0.0.0.0")).toBe(true);
+    // Non-decimal / shorthand IPv4 encodings all read as 127.0.0.1.
+    expect(isPrivateOrLoopbackHost("2130706433")).toBe(true);
+    expect(isPrivateOrLoopbackHost("0x7f000001")).toBe(true);
+    expect(isPrivateOrLoopbackHost("0x7f.0.0.1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("0177.0.0.1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("127.1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("127.0.1")).toBe(true);
+    expect(isPrivateOrLoopbackHost("3232235521")).toBe(true); // 192.168.0.1
+    expect(isPrivateOrLoopbackHost("134744072")).toBe(false); // 8.8.8.8
+    // A numeric-looking string that is not a valid IPv4 literal stays
+    // a DNS name here (the delivery-time DNS check judges it).
+    expect(isPrivateOrLoopbackHost("999.1.2.3")).toBe(false);
+    expect(isPrivateOrLoopbackHost("example.com")).toBe(false);
+  });
+
   it("allows http loopback only on a local deployment", () => {
     const prod = { NODE_ENV: "production" } as NodeJS.ProcessEnv;
     const local = { NODE_ENV: "development" } as NodeJS.ProcessEnv;

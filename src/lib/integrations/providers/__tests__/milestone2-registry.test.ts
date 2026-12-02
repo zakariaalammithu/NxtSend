@@ -48,8 +48,8 @@ describe("PROVIDER_DEFINITIONS (Milestone 2 wiring)", () => {
     }
   });
 
-  it("has 69 definitions (5 live platforms + 61 Milestone 2 providers + 3 Category J providers)", () => {
-    expect(PROVIDER_DEFINITIONS.length).toBe(69);
+  it("has 64 definitions (5 live platforms + 56 Milestone 2 providers + 3 Category J providers)", () => {
+    expect(PROVIDER_DEFINITIONS.length).toBe(64);
   });
 
   it("every definition resolves through getProviderDefinition", () => {

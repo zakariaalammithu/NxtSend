@@ -1693,7 +1693,7 @@ function ZapierLivePanels({
       <Section title="Triggers — instant / REST Hooks (8)">
         <p className="text-12 text-black-400 leading-relaxed">
           Webhook delivery: the mutation enqueues and a best-effort immediate attempt is made;
-          failures retry on the daily 06:00 cron (5m → 30m backoff, max 3 attempts, then dead) — a
+          failures retry on the daily 09:00 cron (5m → 30m backoff, max 3 attempts, then dead) — a
           failed delivery may wait up to ~24h for its next retry. Do not treat these as instant
           guaranteed delivery. A 410 from Zapier deactivates the subscription. Zapier does not
           document verifying the X-NxtSend-Signature / X-NxtSend-Timestamp signing headers.
@@ -1764,7 +1764,7 @@ function ZapierLivePanels({
           Subscriptions are created from Zapier (POST /v1/webhooks/subscribe): the target URL must
           be https on hooks.zapier.com or zapier.com, and the per-subscription HMAC secret is
           generated server-side and never returned. Delivery latency: best-effort immediate
-          attempt, then the daily 06:00 cron retry (max 3 attempts, then dead) — a failed delivery
+          attempt, then the daily 09:00 cron retry (max 3 attempts, then dead) — a failed delivery
           may wait up to ~24h for its next retry. Cross-check per-Zap runs in Zapier&apos;s Task
           History, and platform-wide failures in the admin Zapier panel
           (/admin/integrations/zapier).
@@ -2648,7 +2648,7 @@ function N8nLivePanels({
       <Section title="Triggers — webhook (8)">
         <p className="text-12 text-black-400 leading-relaxed">
           Webhook delivery: the mutation enqueues and a best-effort immediate attempt is made;
-          failures retry on the daily 06:00 cron (5m → 30m backoff, max 3 attempts, then dead) — a
+          failures retry on the daily 09:00 cron (5m → 30m backoff, max 3 attempts, then dead) — a
           failed delivery may wait up to ~24h for its next retry. Do not treat these as instant
           guaranteed delivery. A 410 from n8n deactivates the subscription. Verify the
           X-NxtSend-Signature / X-NxtSend-Timestamp signing headers in the receiving workflow.
@@ -2728,7 +2728,7 @@ function N8nLivePanels({
             /api/integrations/{webhookPlatform}/v1/webhooks/subscribe
           </code>{" "}
           — and the per-subscription HMAC secret is generated server-side and never returned.
-          Delivery latency: best-effort immediate attempt, then the daily 06:00 cron retry (max 3
+          Delivery latency: best-effort immediate attempt, then the daily 09:00 cron retry (max 3
           attempts, then dead) — a failed delivery may wait up to ~24h for its next retry.
           {webhookPlatform === "n8n"
             ? " Cross-check per-workflow runs in n8n's Executions, and platform-wide failures in the admin n8n panel (/admin/integrations/n8n)."
@@ -3090,7 +3090,7 @@ function MuseReadinessPack() {
           <code className="font-mono text-black-200">src/app/api/mcp/</code>{" "}
           (MCP server),{" "}
           <code className="font-mono text-black-200">src/lib/muse-connector/adapter.ts</code>{" "}
-          (the 18 tools), and migration 023. What remains is the
+          (the 54 tools), and migration 023. What remains is the
           submission itself (items above) — nothing here has been
           submitted to Meta, and no approval is claimed.
         </p>

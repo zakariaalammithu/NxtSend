@@ -34,6 +34,11 @@ const N8N_URL_2 = "https://n8n.example.com/webhook/lead-created";
 const ZAPIER_URL = "https://hooks.zapier.com/hooks/catch/123456/abcdef";
 
 const okFetch = (async () => ({ status: 200 }) as unknown) as typeof fetch;
+
+/** Stub DNS resolver: every hostname resolves to a public IP, so the
+ *  SSRF guard's delivery-time DNS check passes without real network
+ *  access. Guard-specific cases live in ssrf-delivery.test.ts. */
+const publicResolver = async () => ["93.184.216.34"];
 const failFetch = (async () => ({ status: 500 }) as unknown) as typeof fetch;
 
 const savedNodeEnv = process.env.NODE_ENV;
@@ -204,7 +209,10 @@ describe("emit fan-out", () => {
       seen.push(url);
       return { status: 200 };
     }) as unknown as typeof fetch;
-    await emitPlatformEvent({ store, fetchFn }, "lead.created", WS, { leadId: "l1" });
+    await emitPlatformEvent({ store, fetchFn, resolveHost: publicResolver }, "lead.created", WS, { leadId: "l1" });
+    // The immediate attempts are fire-and-forget: let their (guarded)
+    // fetches land before asserting.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(seen).toHaveLength(3);
     expect(seen).toContain(ZAPIER_URL);
     expect(seen).toContain(N8N_URL);
@@ -222,7 +230,8 @@ describe("emit fan-out", () => {
       seen.push(url);
       return { status: 200 };
     }) as unknown as typeof fetch;
-    await emitZapierEvent({ store, fetchFn }, "lead.updated", WS, { leadId: "l1" });
+    await emitZapierEvent({ store, fetchFn, resolveHost: publicResolver }, "lead.updated", WS, { leadId: "l1" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(seen).toEqual([N8N_URL]);
   });
 
@@ -285,7 +294,7 @@ describe("retry worker per platform", () => {
     const rows = await enqueuePlatformEvent(store, envelope);
     const delivery = rows.find((r) => r.subscription_id === created.subscription.id);
     expect(delivery).toBeDefined();
-    const attempt = await attemptPlatformDelivery({ store, fetchFn: failFetch }, delivery!);
+    const attempt = await attemptPlatformDelivery({ store, fetchFn: failFetch, resolveHost: publicResolver }, delivery!);
     expect(attempt.status).toBe("failed");
     const current = (await store.getDelivery(delivery!.id))!;
     expect(current.next_retry_at).not.toBeNull();
@@ -304,7 +313,7 @@ describe("retry worker per platform", () => {
     const n8nDue = await store.listDueDeliveries(retryAt);
     expect(n8nDue.map((d) => d.id)).toEqual([n8nFailed.id]);
     const result = await retryDuePlatformDeliveries(
-      { store, fetchFn: okFetch },
+      { store, fetchFn: okFetch, resolveHost: publicResolver },
       "n8n",
       retryAt
     );
@@ -326,7 +335,7 @@ describe("retry worker per platform", () => {
     const [delivery] = await enqueuePlatformEvent(store, envelope);
     let current = delivery;
     for (let i = 0; i < DELIVERY_MAX_ATTEMPTS; i++) {
-      const attempt = await attemptPlatformDelivery({ store, fetchFn: failFetch }, current);
+      const attempt = await attemptPlatformDelivery({ store, fetchFn: failFetch, resolveHost: publicResolver }, current);
       current = (await store.getDelivery(delivery.id))!;
       if (i < DELIVERY_MAX_ATTEMPTS - 1) expect(attempt.status).toBe("failed");
     }
@@ -346,7 +355,7 @@ describe("retry worker per platform", () => {
     const envelope = buildEventEnvelope("lead.created", WS, { leadId: "l1" });
     const [delivery] = await enqueuePlatformEvent(store, envelope);
     const goneFetch = (async () => ({ status: 410 }) as unknown) as typeof fetch;
-    const attempt = await attemptPlatformDelivery({ store, fetchFn: goneFetch }, delivery);
+    const attempt = await attemptPlatformDelivery({ store, fetchFn: goneFetch, resolveHost: publicResolver }, delivery);
     expect(attempt.status).toBe("dead");
     expect(attempt.unsubscribed).toBe(true);
     expect((await store.getSubscription(created.subscription.id))?.active).toBe(false);

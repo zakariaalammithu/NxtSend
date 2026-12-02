@@ -15,7 +15,7 @@ import {
 export const metadata: Metadata = {
   title: "Developers",
   description:
-    "What developers can build with NxtSend today: signed outbound webhooks with a documented payload and signature scheme, configured in the Integration Center. A public REST API is not available yet.",
+    "What developers can build with NxtSend today: a live public REST API (v1, OAuth 2.1 + API keys) across leads, campaigns, conversations and accounts, plus signed outbound webhooks with a documented payload and signature scheme, configured in the Integration Center.",
 };
 
 /**

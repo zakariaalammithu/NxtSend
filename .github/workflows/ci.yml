@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Test, typecheck, build + copy guards
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
+
+      # ── Copy / wiring guards (INT-01, INT-02, INT-05, MISC-01) ──
+      # These greps fail the build when a fixed stale string comes
+      # back or a new adapter caller appears outside the wiring
+      # point. They run after the build so a red guard is never
+      # masked by a red test run.
+
+      - name: Guard — no stale "18 tools" (INT-05)
+        run: |
+          # The manifest's own comments are historical ("The first 18
+          # tools are the original Muse manifest") and stay. The two
+          # page files below still carry the stale figure — their
+          # INT-05 updates are routed to the coordinator (not in any
+          # repair wave's file list) — so they are pinned here until
+          # fixed; any NEW occurrence fails the build.
+          if grep -rn '18 tools' src --include='*.ts' --include='*.tsx' \
+            | grep -v 'src/lib/muse-connector/manifest.ts' \
+            | grep -v 'src/app/(admin)/admin/integrations/muse-ai/page.tsx' \
+            | grep -v 'src/app/(dashboard)/dashboard/integrations/\[id\]/page.tsx'; then
+            echo "ERROR: stale '18 tools' found outside the manifest comments and the two pinned pages (see above)."
+            exit 1
+          fi
+
+      - name: Guard — no stale "explicit stub" copy (MISC-01)
+        run: |
+          if grep -rn 'explicit stub' src --include='*.ts' --include='*.tsx'; then
+            echo "ERROR: stale 'explicit stub' copy found (see above)."
+            exit 1
+          fi
+
+      - name: Guard — adapter factories imported only via the INT-01 wiring point
+        run: |
+          # Provider adapter factories (create*Adapter from
+          # src/lib/integrations/providers/**) must have exactly one
+          # production importer outside providers/:
+          # src/lib/integrations-center/adapter-probe.ts, which the
+          # verify route calls. Test files are exempt.
+          if grep -rn 'from "@/lib/integrations/providers/[^"]*adapter"' src --include='*.ts' --include='*.tsx' \
+            | grep -v 'src/lib/integrations/providers/' \
+            | grep -v 'src/lib/integrations-center/adapter-probe.ts' \
+            | grep -v '__tests__'; then
+            echo "ERROR: provider adapter factories imported outside providers/ (allowed only in src/lib/integrations-center/adapter-probe.ts)."
+            exit 1
+          fi

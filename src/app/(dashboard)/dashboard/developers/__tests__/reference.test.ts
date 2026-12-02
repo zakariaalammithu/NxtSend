@@ -278,7 +278,7 @@ describe("developers pages render", () => {
     expect(html).toContain("Webhook subscriptions");
     expect(html).toContain("lead.created");
     expect(html).toContain("campaign.status_changed");
-    expect(html).toContain("daily 06:00 cron");
+    expect(html).toContain("daily 09:00 cron");
   });
 });
 

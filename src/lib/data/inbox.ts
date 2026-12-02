@@ -27,7 +27,7 @@ import { MOCK_LEADS, MOCK_MESSAGES } from "@/lib/db/mock/data";
 import { generateId } from "@/lib/utils";
 import type { MessageChannel, MessageDirection } from "@/types";
 import { getDataMode, type DataMode } from "./mode";
-import { loadDemoCollection, saveDemoCollection } from "./demo-store";
+import { loadDemoCollection, saveDemoCollection, getDemoStorage } from "./demo-store";
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -126,11 +126,50 @@ export interface InboxRepository {
   listConversations(
     workspaceId: string,
     opts?: ListConversationsOptions
-  ): Promise<{ conversations: ConversationSummary[]; total: number }>;
+  ): Promise<{
+    conversations: ConversationSummary[];
+    total: number;
+    /** True when the unread-only id scan hit its cap (WF-11) — the
+     *  returned page is complete, but `total` may undercount. */
+    unreadTruncated?: boolean;
+  }>;
+  /**
+   * WF-11: paginated thread read. `total` is the full message count
+   * for the conversation; `messages` holds one page (default 500,
+   * pass an explicit limit/offset for the inbox UI's load-more).
+   */
   getThread(
     workspaceId: string,
-    conversationId: string
-  ): Promise<{ conversation: InboxConversation; messages: InboxMessage[] } | null>;
+    conversationId: string,
+    opts?: { limit?: number; offset?: number }
+  ): Promise<{
+    conversation: InboxConversation;
+    messages: InboxMessage[];
+    total: number;
+  } | null>;
+  /**
+   * WF-12: composer draft persistence. One autosaved draft per
+   * (workspace, conversation, user): DB-backed (`inbox_drafts`,
+   * migration 041) in live mode, demo-store-backed in demo mode.
+   * An empty body deletes the draft. Restored when the conversation
+   * is reopened — switching conversations no longer destroys text.
+   */
+  saveDraft(
+    workspaceId: string,
+    conversationId: string,
+    userId: string,
+    body: string
+  ): Promise<void>;
+  getDraft(
+    workspaceId: string,
+    conversationId: string,
+    userId: string
+  ): Promise<string | null>;
+  deleteDraft(
+    workspaceId: string,
+    conversationId: string,
+    userId: string
+  ): Promise<void>;
   /** Sets read_at on the thread's unread inbound messages. Returns how many were marked. */
   markConversationRead(workspaceId: string, conversationId: string): Promise<number>;
   /** Number of conversations with at least one unread inbound message. */
@@ -241,8 +280,14 @@ export function isValidEmailAddress(email: string): boolean {
 // Demo backend
 // ============================================================================
 
+/** WF-11: max unread message rows scanned for the unread-only filter. */
+const UNREAD_SCAN_CAP = 1000;
+/** WF-11: max message-body matches folded into a search query. */
+const PREVIEW_MATCH_CAP = 1000;
+
 const DEMO_CONVERSATIONS_KEY = "nxtsend_demo_conversations_v1";
 const DEMO_INBOX_MESSAGES_KEY = "nxtsend_demo_inbox_messages_v1";
+const DEMO_DRAFTS_KEY = "nxtsend_demo_inbox_drafts_v1";
 
 interface DemoSeed {
   conversations: InboxConversation[];
@@ -356,15 +401,79 @@ class DemoInboxRepository implements InboxRepository {
     return { conversations: summaries.slice(offset, offset + limit), total };
   }
 
-  async getThread(workspaceId: string, conversationId: string) {
+  async getThread(
+    workspaceId: string,
+    conversationId: string,
+    opts?: { limit?: number; offset?: number }
+  ) {
     const conversation = this.loadConversations().find(
       (c) => c.id === conversationId && c.workspace_id === workspaceId
     );
     if (!conversation) return null;
-    const messages = this.loadMessages()
+    const all = this.loadMessages()
       .filter((m) => m.conversation_id === conversationId && m.workspace_id === workspaceId)
       .sort((a, b) => a.sent_at.localeCompare(b.sent_at));
-    return { conversation, messages };
+    const limit = opts?.limit ?? 500;
+    const offset = opts?.offset ?? 0;
+    return {
+      conversation,
+      messages: all.slice(offset, offset + limit),
+      total: all.length,
+    };
+  }
+
+  // WF-12 (demo): drafts live in the demo store, keyed by
+  // conversation (single demo user — userId is accepted for API
+  // parity and ignored for storage).
+  private loadDrafts(): Record<string, { body: string; updated_at: string }> {
+    try {
+      const raw = getDemoStorage().getItem(DEMO_DRAFTS_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, { body: string; updated_at: string }>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private saveDrafts(all: Record<string, { body: string; updated_at: string }>): void {
+    try {
+      getDemoStorage().setItem(DEMO_DRAFTS_KEY, JSON.stringify(all));
+    } catch {
+      // Best-effort in demo mode; a failed draft save never blocks sending.
+    }
+  }
+
+  async saveDraft(
+    workspaceId: string,
+    conversationId: string,
+    _userId: string,
+    body: string
+  ): Promise<void> {
+    const all = this.loadDrafts();
+    const key = `${workspaceId}:${conversationId}`;
+    if (!body.trim()) {
+      delete all[key];
+    } else {
+      all[key] = { body, updated_at: new Date().toISOString() };
+    }
+    this.saveDrafts(all);
+  }
+
+  async getDraft(
+    workspaceId: string,
+    conversationId: string,
+    _userId: string
+  ): Promise<string | null> {
+    return this.loadDrafts()[`${workspaceId}:${conversationId}`]?.body ?? null;
+  }
+
+  async deleteDraft(
+    workspaceId: string,
+    conversationId: string,
+    _userId: string
+  ): Promise<void> {
+    const all = this.loadDrafts();
+    delete all[`${workspaceId}:${conversationId}`];
+    this.saveDrafts(all);
   }
 
   async markConversationRead(workspaceId: string, conversationId: string) {
@@ -579,19 +688,36 @@ class SupabaseInboxRepository implements InboxRepository {
   async listConversations(workspaceId: string, opts: ListConversationsOptions = {}) {
     const supabase = this.client();
 
+    // WF-11: the unread-only scan is CAPPED (1000 conversation ids)
+    // and its size is measured with an aggregate count, so an
+    // inbox with tens of thousands of unread messages can no longer
+    // force an unbounded read. When the cap bites, `unreadTruncated`
+    // says so honestly and `total` may undercount.
     let restrictIds: string[] | null = null;
+    let unreadTruncated = false;
     if (opts.unreadOnly) {
+      const { count: unreadCount } = await supabase
+        .from("messages")
+        .select("conversation_id", { count: "exact", head: true })
+        .eq("workspace_id", workspaceId)
+        .eq("direction", "inbound")
+        .is("read_at", null)
+        .not("conversation_id", "is", null);
       const { data: unreadRows } = await supabase
         .from("messages")
         .select("conversation_id")
         .eq("workspace_id", workspaceId)
         .eq("direction", "inbound")
         .is("read_at", null)
-        .not("conversation_id", "is", null);
+        .not("conversation_id", "is", null)
+        .limit(UNREAD_SCAN_CAP);
       restrictIds = Array.from(
         new Set(((unreadRows ?? []) as MessageRow[]).map((r) => String(r.conversation_id)))
       );
-      if (restrictIds.length === 0) return { conversations: [], total: 0 };
+      unreadTruncated = (unreadCount ?? 0) > UNREAD_SCAN_CAP;
+      if (restrictIds.length === 0) {
+        return { conversations: [], total: 0, unreadTruncated };
+      }
     }
 
     let query = supabase
@@ -602,10 +728,34 @@ class SupabaseInboxRepository implements InboxRepository {
     if (opts.channel) query = query.eq("channel", opts.channel);
     if (restrictIds) query = query.in("id", restrictIds);
     if (opts.search) {
+      // WF-11: preview (message-body) matches are resolved in SQL
+      // too — a second id-only query over messages — so the SQL
+      // `count` the page returns is the true total. The old code
+      // filtered previews in JS *after* taking the SQL count, so
+      // `total` overstated the results.
       const q = `%${opts.search.replace(/[%_]/g, "")}%`;
-      query = query.or(
-        `subject.ilike.${q},contact_email.ilike.${q},contact_name.ilike.${q}`
+      const { data: previewRows } = await supabase
+        .from("messages")
+        .select("conversation_id")
+        .eq("workspace_id", workspaceId)
+        .ilike("content", q)
+        .limit(PREVIEW_MATCH_CAP);
+      const previewIds = Array.from(
+        new Set(
+          ((previewRows ?? []) as MessageRow[])
+            .map((r) => String(r.conversation_id))
+            .filter(Boolean)
+        )
       );
+      const orParts = [
+        `subject.ilike.${q}`,
+        `contact_email.ilike.${q}`,
+        `contact_name.ilike.${q}`,
+      ];
+      if (previewIds.length > 0) {
+        orParts.push(`id.in.(${previewIds.join(",")})`);
+      }
+      query = query.or(orParts.join(","));
     }
     const offset = opts.offset ?? 0;
     const limit = opts.limit ?? 50;
@@ -621,7 +771,9 @@ class SupabaseInboxRepository implements InboxRepository {
     const conversations = rows.map((r) =>
       rowToConversation(r, r.lead_id ? companies.get(String(r.lead_id)) ?? null : null)
     );
-    if (conversations.length === 0) return { conversations: [], total: count ?? 0 };
+    if (conversations.length === 0) {
+      return { conversations: [], total: count ?? 0, unreadTruncated };
+    }
 
     const { data: msgRows } = await supabase
       .from("messages")
@@ -634,23 +786,15 @@ class SupabaseInboxRepository implements InboxRepository {
       .order("sent_at", { ascending: true });
     const messages = ((msgRows ?? []) as MessageRow[]).map(rowToMessage);
 
-    let summaries = buildConversationSummaries(conversations, messages);
-    if (opts.search) {
-      // contact fields were filtered in SQL; also allow preview matches.
-      const q = opts.search.toLowerCase();
-      summaries = summaries.filter(
-        (s) =>
-          s.contact_name.toLowerCase().includes(q) ||
-          s.contact_email.toLowerCase().includes(q) ||
-          (s.company ?? "").toLowerCase().includes(q) ||
-          (s.subject ?? "").toLowerCase().includes(q) ||
-          s.last_message_preview.toLowerCase().includes(q)
-      );
-    }
-    return { conversations: summaries, total: count ?? summaries.length };
+    const summaries = buildConversationSummaries(conversations, messages);
+    return { conversations: summaries, total: count ?? summaries.length, unreadTruncated };
   }
 
-  async getThread(workspaceId: string, conversationId: string) {
+  async getThread(
+    workspaceId: string,
+    conversationId: string,
+    opts?: { limit?: number; offset?: number }
+  ) {
     const supabase = this.client();
     const { data: convRow } = await supabase
       .from("conversations")
@@ -667,16 +811,79 @@ class SupabaseInboxRepository implements InboxRepository {
       const companies = await this.companyByLead(supabase, [conversation.lead_id]);
       conversation.company = companies.get(conversation.lead_id) ?? null;
     }
-    const { data: msgRows } = await supabase
+    // WF-11: paginated thread read with an exact total — a long
+    // thread no longer loads every message at once.
+    const limit = opts?.limit ?? 500;
+    const offset = opts?.offset ?? 0;
+    const { data: msgRows, count, error } = await supabase
       .from("messages")
-      .select("*")
+      .select("*", { count: "exact" })
       .eq("workspace_id", workspaceId)
       .eq("conversation_id", conversationId)
-      .order("sent_at", { ascending: true });
+      .order("sent_at", { ascending: true })
+      .range(offset, offset + limit - 1);
+    if (error) throw new Error(`Failed to load thread: ${error.message}`);
     return {
       conversation,
       messages: ((msgRows ?? []) as MessageRow[]).map(rowToMessage),
+      total: count ?? 0,
     };
+  }
+
+  // WF-12 (live): drafts in `inbox_drafts` (migration 041).
+  async saveDraft(
+    workspaceId: string,
+    conversationId: string,
+    userId: string,
+    body: string
+  ): Promise<void> {
+    const supabase = this.client();
+    if (!body.trim()) {
+      await this.deleteDraft(workspaceId, conversationId, userId);
+      return;
+    }
+    const { error } = await supabase.from("inbox_drafts").upsert(
+      {
+        workspace_id: workspaceId,
+        conversation_id: conversationId,
+        user_id: userId,
+        body,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "workspace_id,conversation_id,user_id" }
+    );
+    if (error) throw new Error(`Failed to save draft: ${error.message}`);
+  }
+
+  async getDraft(
+    workspaceId: string,
+    conversationId: string,
+    userId: string
+  ): Promise<string | null> {
+    const supabase = this.client();
+    const { data } = await supabase
+      .from("inbox_drafts")
+      .select("body")
+      .eq("workspace_id", workspaceId)
+      .eq("conversation_id", conversationId)
+      .eq("user_id", userId)
+      .maybeSingle();
+    return (data as { body?: string } | null)?.body ?? null;
+  }
+
+  async deleteDraft(
+    workspaceId: string,
+    conversationId: string,
+    userId: string
+  ): Promise<void> {
+    const supabase = this.client();
+    const { error } = await supabase
+      .from("inbox_drafts")
+      .delete()
+      .eq("workspace_id", workspaceId)
+      .eq("conversation_id", conversationId)
+      .eq("user_id", userId);
+    if (error) throw new Error(`Failed to delete draft: ${error.message}`);
   }
 
   async markConversationRead(workspaceId: string, conversationId: string) {

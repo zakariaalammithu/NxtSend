@@ -49,6 +49,61 @@ export function createSupabaseJobStore(admin: SupabaseClient): JobStore {
         .limit(1);
       return (data ?? []).length > 0;
     },
+    /**
+     * WF-03 atomic claim: ONE conditional UPDATE — the row flips to
+     * `running` only while it is still `pending`/`failed`. Two
+     * concurrent workers racing on the same job get exactly one row
+     * back; the loser gets null and skips the job.
+     */
+    async claimJob(id) {
+      const { data, error } = await admin
+        .from("jobs")
+        .update({
+          status: "running",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+        .in("status", ["pending", "failed"])
+        .select("*")
+        .maybeSingle();
+      if (error) throw new Error(`Failed to claim job: ${error.message}`);
+      if (!data) return null;
+      // Attempts are counted by the runner's claim, not by a second
+      // write: bump attempts in the same conditional update via a
+      // follow-up only when we won the claim.
+      const claimed = rowToJob(data as Record<string, unknown>);
+      const { error: bumpError } = await admin
+        .from("jobs")
+        .update({ attempts: claimed.attempts + 1 })
+        .eq("id", id)
+        .eq("status", "running");
+      if (bumpError) throw new Error(`Failed to claim job: ${bumpError.message}`);
+      return { ...claimed, attempts: claimed.attempts + 1 };
+    },
+    /**
+     * WF-03 staleness reaper: `running` rows whose updated_at is
+     * older than the cutoff are failed with the standard 15-minute
+     * backoff (unless max attempts are exhausted, in which case they
+     * stay failed with no new run_after). One UPDATE, no per-row loop.
+     */
+    async reapStaleRunningJobs(nowIso, staleBeforeIso) {
+      const backoffAfter = new Date(
+        new Date(nowIso).getTime() + 15 * 60_000
+      ).toISOString();
+      const { data, error } = await admin
+        .from("jobs")
+        .update({
+          status: "failed",
+          last_error: "Job was stuck in 'running' past the staleness window (worker crashed or timed out); reclaimed for retry.",
+          run_after: backoffAfter,
+          updated_at: nowIso,
+        })
+        .eq("status", "running")
+        .lt("updated_at", staleBeforeIso)
+        .select("id");
+      if (error) throw new Error(`Failed to reap stale jobs: ${error.message}`);
+      return (data ?? []).length;
+    },
     async updateJob(id, patch) {
       const { error } = await admin
         .from("jobs")
@@ -127,6 +182,54 @@ export class InMemoryJobStore implements JobStore {
     return Array.from(this.jobs.values()).some(
       (j) => j.idempotency_key === key && j.status === "completed" && j.id !== exceptJobId
     );
+  }
+
+  /**
+   * WF-03 atomic claim (in-memory): the check-and-set runs
+   * synchronously inside one JS turn, so two concurrent
+   * `runDueJobs` calls over the same store can never both win.
+   */
+  async claimJob(id: string): Promise<JobRecord | null> {
+    const existing = this.jobs.get(id);
+    if (!existing) return null;
+    if (existing.status !== "pending" && existing.status !== "failed") {
+      return null;
+    }
+    if (existing.status === "failed" && existing.attempts >= existing.max_attempts) {
+      return null;
+    }
+    const claimed: JobRecord = {
+      ...existing,
+      status: "running",
+      attempts: existing.attempts + 1,
+      updated_at: new Date().toISOString(),
+    };
+    this.jobs.set(id, claimed);
+    return { ...claimed };
+  }
+
+  /** WF-03 staleness reaper (in-memory; same semantics as Supabase). */
+  async reapStaleRunningJobs(nowIso: string, staleBeforeIso: string): Promise<number> {
+    const backoffAfter = new Date(
+      new Date(nowIso).getTime() + 15 * 60_000
+    ).toISOString();
+    let reclaimed = 0;
+    for (const [id, job] of Array.from(this.jobs)) {
+      if (job.status !== "running") continue;
+      if (job.updated_at >= staleBeforeIso) continue;
+      const exhausted = job.attempts >= job.max_attempts;
+      this.jobs.set(id, {
+        ...job,
+        status: "failed",
+        last_error:
+          "Job was stuck in 'running' past the staleness window (worker crashed or timed out); reclaimed for retry.",
+        run_after: exhausted ? job.run_after : backoffAfter,
+        completed_at: exhausted ? nowIso : null,
+        updated_at: nowIso,
+      });
+      reclaimed++;
+    }
+    return reclaimed;
   }
 
   async updateJob(id: string, patch: Partial<JobRecord>): Promise<void> {

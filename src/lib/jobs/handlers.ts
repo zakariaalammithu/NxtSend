@@ -28,6 +28,14 @@
  *                    demo data lives in the browser store), the
  *                    handler records an honest "skipped" outcome and
  *                    sends NOTHING.
+ *   campaign_activation — REAL (WF-17): activates scheduled campaigns
+ *                    whose scheduled_start_at has arrived (flips them
+ *                    to "active", activates their pending enrollments,
+ *                    logs activity). A campaign held back by the
+ *                    LNK-03 launch guard stays "scheduled" and is
+ *                    reported, never failed as a whole run. When the
+ *                    context provides no activation method (Demo Mode
+ *                    server context), the handler records "skipped".
  */
 
 import { checkLimit, type UsageMetric } from "@/lib/billing/limits";
@@ -100,7 +108,7 @@ const webhookRetry: JobHandler = async (_job, ctx: JobsContext) => {
  * deliveries through the same signed attempt path, then deletes
  * subscriptions inactive for over 30 days. Dead-letter rows are
  * kept for inspection — they are never deleted here. Latency
- * honesty: this job runs on the daily 06:00 cron, so a failed
+ * honesty: this job runs on the daily 09:00 cron, so a failed
  * delivery may wait up to ~24h for its next attempt.
  *
  * Platform methods are preferred; for Zapier the legacy
@@ -166,6 +174,16 @@ const zapierWebhookRetry: JobHandler = platformWebhookRetry("zapier", "Zapier");
 
 const n8nWebhookRetry: JobHandler = platformWebhookRetry("n8n", "n8n");
 
+/**
+ * WF-13: the executor scan pages through ALL due enrollments inside
+ * `executeDueSteps` (offset pagination in src/lib/executor/core.ts),
+ * so one call per tick decides everything due — no handler-level
+ * paging loop is needed. A partially-failed scan still reports
+ * `failed`, never `completed`, so the runner retries it with backoff
+ * instead of waiting for tomorrow's scan.
+ */
+const SCAN_PAGE_SIZE = 200;
+
 const followUpDue: JobHandler = async (job, ctx: JobsContext) => {
   const executor = ctx.getSequenceExecutor?.() ?? null;
   if (!executor) {
@@ -180,15 +198,30 @@ const followUpDue: JobHandler = async (job, ctx: JobsContext) => {
       store: executor.store,
       adapter: executor.adapter,
       resolveVoiceAttachment: executor.resolveVoiceAttachment,
+      limit: SCAN_PAGE_SIZE,
     },
     { workspaceId: job.workspace_id ?? null }
   );
-  return {
-    status: "completed",
-    message:
-      `Sequence scan${job.workspace_id ? ` for workspace ${job.workspace_id}` : " (all workspaces)"}: ` +
-      summary.log[summary.log.length - 1],
-  };
+  const scanned = summary.scanned;
+  const due = summary.due;
+  const errors = summary.errors;
+  const logLines: string[] =
+    summary.log.length > 0 ? [summary.log[summary.log.length - 1]] : [];
+  const scope = job.workspace_id
+    ? ` for workspace ${job.workspace_id}`
+    : " (all workspaces)";
+  const message =
+    `Sequence scan${scope}: ${scanned} enrollment(s) scanned, ${due} due step(s) decided.` +
+    (logLines.length > 0 ? ` Last page: ${logLines[logLines.length - 1]}` : "") +
+    (errors > 0
+      ? ` ${errors} error(s) occurred — the scan is PARTIAL, not complete; the job is marked failed so it retries with backoff instead of waiting for tomorrow's scan.`
+      : "");
+  // WF-13: a partially-failed scan must NOT report `completed` — the
+  // runner would never retry it and the once-per-day idempotency key
+  // would leave the failed enrollments until tomorrow.
+  return errors > 0
+    ? { status: "failed", message }
+    : { status: "completed", message };
 };
 
 export function createJobHandlers(): Record<string, JobHandler> {
@@ -198,5 +231,37 @@ export function createJobHandlers(): Record<string, JobHandler> {
     zapier_webhook_retry: zapierWebhookRetry,
     n8n_webhook_retry: n8nWebhookRetry,
     follow_up_due: followUpDue,
+    campaign_activation: campaignActivation,
   };
 }
+
+/**
+ * WF-17: activate scheduled campaigns whose start time has arrived.
+ * Held campaigns (LNK-03 guard) keep the run honest: the outcome is
+ * "completed" with the hold named, so the job does not retry with
+ * backoff for a condition a retry cannot fix — the next daily tick
+ * retries them once a provider is connected.
+ */
+const campaignActivation: JobHandler = async (job, ctx: JobsContext) => {
+  if (!ctx.activateDueScheduledCampaigns) {
+    return {
+      status: "skipped",
+      message:
+        "Campaign activation is not available in this context (Demo Mode server context has no campaign access); scheduled campaigns stay scheduled.",
+    };
+  }
+  const nowIso = new Date().toISOString();
+  const { activated, held } = await ctx.activateDueScheduledCampaigns(nowIso);
+  const scope = job.workspace_id
+    ? ` for workspace ${job.workspace_id}`
+    : " (all workspaces)";
+  const message =
+    `Campaign activation${scope}: ${activated.length} activated` +
+    (activated.length > 0 ? ` (${activated.join(", ")})` : "") +
+    (held.length > 0
+      ? `; ${held.length} held scheduled: ${held
+          .map((h) => `${h.id} (${h.reason})`)
+          .join("; ")}`
+      : "");
+  return { status: "completed", message };
+};

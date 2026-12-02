@@ -26,7 +26,7 @@ import { processDueScheduledRepliesLive } from "@/lib/scheduled-replies/process"
  * `simulated` when it loads them. This route reports that honestly
  * and sends nothing.
  *
- * Scheduling (Vercel): the daily POST /api/jobs/run cron (06:00,
+ * Scheduling (Vercel): the daily POST /api/jobs/run cron (09:00,
  * vercel.json) already processes due scheduled replies as part of its
  * run, so this route is only needed for sub-daily delivery. Add a
  * cron entry for it (e.g. every 15 minutes) on a plan that allows

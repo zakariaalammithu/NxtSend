@@ -20,6 +20,8 @@ import {
   createPlatformStore,
 } from "@/lib/integrations/rest/outbox";
 import { resolveWorkspaceEntitlement } from "@/lib/billing/entitlement";
+import { assertLinkedInLaunchAllowed } from "@/lib/data/campaigns";
+import type { StepType } from "@/types";
 import { SupabaseExecutorStore } from "@/lib/executor/supabase-store";
 import { createCampaignRoutingAdapter } from "@/lib/email";
 import { downloadVoiceNoteAsAttachment } from "@/lib/voice/storage";
@@ -181,6 +183,76 @@ export function createSupabaseJobsContext(admin: SupabaseClient): JobsContext {
         resolveVoiceAttachment: (path: string) =>
           downloadVoiceNoteAsAttachment(admin, path),
       };
+    },
+    async activateDueScheduledCampaigns(nowIso: string) {
+      // WF-17: flip every "scheduled" campaign whose start time has
+      // arrived to "active" and activate its pending enrollments.
+      // Per-campaign errors never abort the run: a campaign that
+      // cannot launch (LNK-03 — LinkedIn steps with no provider
+      // connected) stays "scheduled" and is reported as held, so a
+      // later run retries it once a provider is connected.
+      const { data, error } = await admin
+        .from("campaigns")
+        .select("id, workspace_id, name")
+        .eq("status", "scheduled")
+        .lte("scheduled_start_at", nowIso);
+      if (error) {
+        throw new Error(
+          `Failed to list due scheduled campaigns: ${error.message}`
+        );
+      }
+      const activated: string[] = [];
+      const held: Array<{ id: string; reason: string }> = [];
+      for (const row of data ?? []) {
+        const id = String((row as { id: string }).id);
+        const workspaceId = String((row as { workspace_id: string }).workspace_id);
+        const name = String((row as { name: string }).name);
+        try {
+          const { data: steps, error: stepsError } = await admin
+            .from("campaign_steps")
+            .select("step_type")
+            .eq("campaign_id", id);
+          if (stepsError) {
+            throw new Error(`Failed to load steps: ${stepsError.message}`);
+          }
+          // LNK-03: same guard as a manual launch — a LinkedIn-step
+          // campaign with no provider connected must not activate
+          // into a campaign that could send nothing. The step_type
+          // values come from the DB as strings; the guard only reads
+          // membership in LINKEDIN_STEP_TYPES, so the cast is safe.
+          assertLinkedInLaunchAllowed(
+            (steps ?? []) as Array<{ step_type: StepType }>
+          );
+          const { error: updateError } = await admin
+            .from("campaigns")
+            .update({ status: "active", updated_at: new Date().toISOString() })
+            .eq("id", id)
+            .eq("status", "scheduled");
+          if (updateError) {
+            throw new Error(`Failed to activate: ${updateError.message}`);
+          }
+          await admin
+            .from("enrollments")
+            .update({ status: "active" })
+            .eq("campaign_id", id)
+            .eq("status", "pending");
+          await admin.from("campaign_activity").insert({
+            workspace_id: workspaceId,
+            campaign_id: id,
+            actor_id: null,
+            action: "campaign_resumed",
+            details: `Campaign "${name}" activated at its scheduled start time.`,
+            simulated: false,
+          });
+          activated.push(id);
+        } catch (err) {
+          held.push({
+            id,
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+      return { activated, held };
     },
   };
 }

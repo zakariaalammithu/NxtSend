@@ -132,6 +132,89 @@ export interface StepEditorDrawerProps {
 }
 
 const CONNECTION_NOTE_LIMIT = 250;
+/** LinkedIn 1:1 message limit (platform limit; warn, do not block). */
+export const LINKEDIN_MESSAGE_LIMIT = 8000;
+/** Email subjects longer than this are routinely truncated in inboxes. */
+export const EMAIL_SUBJECT_WARN_LENGTH = 78;
+
+/**
+ * WF-07: longest rendered length of a template across a set of
+ * contacts. `{{first_name}}` counts 13 raw characters but can render
+ * to 30 — measuring the RAW template (what the old `maxLength={250}`
+ * did) lets a rendered note exceed LinkedIn's 250 chars at send
+ * time. Callers pass every enrolled contact they know (or the sample
+ * contacts); the longest render is the one that must fit.
+ */
+export function longestRenderedLength(
+  template: string,
+  varsList: TemplateVariables[]
+): number {
+  if (varsList.length === 0) return renderTemplate(template, {}).length;
+  return Math.max(...varsList.map((v) => renderTemplate(template, v).length));
+}
+
+export interface RenderedLengthIssue {
+  field: "content" | "subject";
+  renderedLength: number;
+  limit: number;
+  /** Blocking issues refuse the save; warnings are shown only. */
+  blocking: boolean;
+  message: string;
+}
+
+/**
+ * WF-07: rendered-length issues for one step. The 250-char
+ * connection-note limit is BLOCKING (LinkedIn rejects longer notes);
+ * the LinkedIn-message limit and the email-subject display length
+ * are warnings. Pure — unit-tested; the executor should call the
+ * same check at send time (Fix-Exec, core.ts) with the actual
+ * recipient's values.
+ */
+export function renderedLengthIssues(
+  stepType: string,
+  content: string,
+  subject: string,
+  varsList: TemplateVariables[]
+): RenderedLengthIssue[] {
+  const issues: RenderedLengthIssue[] = [];
+  if (stepType === "connection_request") {
+    const len = longestRenderedLength(content, varsList);
+    if (len > CONNECTION_NOTE_LIMIT) {
+      issues.push({
+        field: "content",
+        renderedLength: len,
+        limit: CONNECTION_NOTE_LIMIT,
+        blocking: true,
+        message: `Renders to ${len} characters for the longest contact — LinkedIn connection notes are limited to ${CONNECTION_NOTE_LIMIT}. Shorten the text (variables expand when rendered).`,
+      });
+    }
+  }
+  if (stepType === "linkedin_message") {
+    const len = longestRenderedLength(content, varsList);
+    if (len > LINKEDIN_MESSAGE_LIMIT) {
+      issues.push({
+        field: "content",
+        renderedLength: len,
+        limit: LINKEDIN_MESSAGE_LIMIT,
+        blocking: false,
+        message: `Renders to ${len} characters for the longest contact — over LinkedIn's ${LINKEDIN_MESSAGE_LIMIT.toLocaleString()}-character message limit. It may be rejected at send time.`,
+      });
+    }
+  }
+  if (stepType === "email" && subject.trim()) {
+    const len = longestRenderedLength(subject, varsList);
+    if (len > EMAIL_SUBJECT_WARN_LENGTH) {
+      issues.push({
+        field: "subject",
+        renderedLength: len,
+        limit: EMAIL_SUBJECT_WARN_LENGTH,
+        blocking: false,
+        message: `Subject renders to ${len} characters for the longest contact — most inboxes truncate subjects past ~${EMAIL_SUBJECT_WARN_LENGTH} characters.`,
+      });
+    }
+  }
+  return issues;
+}
 
 export function StepEditorDrawer({
   step,
@@ -253,6 +336,10 @@ export function StepEditorDrawer({
   };
 
   const handleSave = () => {
+    // WF-07: refuse to save a note that renders over the limit for
+    // the longest contact — the raw textarea cap alone cannot catch
+    // variable expansion.
+    if (blockingLengthIssue) return;
     const config: Record<string, unknown> = { ...(step.config ?? {}) };
     if (step.step_type === "connection_request") {
       config.withdraw_after_days = withdrawOn
@@ -276,8 +363,26 @@ export function StepEditorDrawer({
   };
 
   const charCount = content.length;
+  // WF-07: rendered length across EVERY known contact (not just the
+  // one in the preview) — the longest render is what must fit.
+  const allPreviewVars: TemplateVariables[] = contacts.map((c) => ({
+    firstName: c?.firstName,
+    lastName: c?.lastName,
+    company: c?.company,
+    jobTitle: c?.jobTitle,
+    customFields: c?.customFields ?? {},
+    ...(sender ?? {}),
+  }));
+  const renderedContentLength = longestRenderedLength(content, allPreviewVars);
+  const renderedSubjectLength = longestRenderedLength(subject, allPreviewVars);
+  const lengthIssues = isMessage
+    ? renderedLengthIssues(step.step_type, content, subject, allPreviewVars)
+    : [];
+  const blockingLengthIssue = lengthIssues.some((i) => i.blocking);
   const overLimit =
-    step.step_type === "connection_request" && charCount > CONNECTION_NOTE_LIMIT;
+    (step.step_type === "connection_request" &&
+      renderedContentLength > CONNECTION_NOTE_LIMIT) ||
+    charCount > CONNECTION_NOTE_LIMIT;
 
   const chipGroup = (
     title: string,
@@ -391,12 +496,16 @@ export function StepEditorDrawer({
           {isCondition && branches && (
             <div className="space-y-3">
               <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3.5 text-12 leading-relaxed text-amber-200/90">
-                This step branches the sequence on whether the prospect has
-                accepted your connection request. Both branch flows are stored
-                with the campaign. The executor does not evaluate conditions
-                yet — it records this step as elapsed — so keep branch steps
-                ready for when an authorized LinkedIn provider can report
-                connection state.
+                <strong className="text-amber-100">
+                  Branch steps are stored but never run.
+                </strong>{" "}
+                This step would branch on whether the prospect has accepted
+                your connection request, but there is no acceptance signal
+                anywhere in the product, so the executor never evaluates
+                the condition — it records this step as elapsed and the
+                branch steps below are skipped entirely. They are kept
+                with the campaign for when an authorized LinkedIn provider
+                can report connection state.
               </div>
               <div className="grid grid-cols-2 gap-3">
                 {(["yes", "no"] as const).map((key) => (
@@ -527,13 +636,42 @@ export function StepEditorDrawer({
                       overLimit ? "text-rose-400" : "text-black-400"
                     )}
                     data-testid="char-counter"
+                    title="Rendered length for the longest contact — variables expand when sent"
                   >
-                    {charCount}
+                    {renderedContentLength}
                     {step.step_type === "connection_request"
-                      ? ` / ${CONNECTION_NOTE_LIMIT}`
-                      : " characters"}
+                      ? ` / ${CONNECTION_NOTE_LIMIT} rendered`
+                      : " characters rendered"}
+                    {renderedContentLength !== charCount &&
+                      ` (raw: ${charCount})`}
                   </span>
                 </div>
+                {lengthIssues.length > 0 && (
+                  <div
+                    className={cn(
+                      "mt-2 space-y-1 rounded-xl border p-3 text-11 leading-relaxed",
+                      blockingLengthIssue
+                        ? "border-rose-500/40 bg-rose-950/20 text-rose-200"
+                        : "border-amber-500/40 bg-amber-950/20 text-amber-200"
+                    )}
+                    data-testid="rendered-length-warning"
+                  >
+                    {lengthIssues.map((issue, i) => (
+                      <p key={i}>{issue.message}</p>
+                    ))}
+                  </div>
+                )}
+                {step.step_type === "email" &&
+                  renderedSubjectLength > EMAIL_SUBJECT_WARN_LENGTH && (
+                    <p
+                      className="mt-1.5 text-11 leading-relaxed text-amber-300"
+                      data-testid="subject-length-warning"
+                    >
+                      Subject renders to {renderedSubjectLength} characters for
+                      the longest contact — most inboxes truncate subjects past
+                      ~{EMAIL_SUBJECT_WARN_LENGTH} characters.
+                    </p>
+                  )}
                 {aiNotice && (
                   <p className="mt-1.5 text-11 leading-relaxed text-black-400">
                     {aiNotice}
@@ -740,9 +878,14 @@ export function StepEditorDrawer({
             <button
               type="button"
               onClick={handleSave}
-              disabled={overLimit}
+              disabled={overLimit || blockingLengthIssue}
               className="rounded-xl bg-purple-600 px-5 py-2 text-13 font-semibold text-white shadow-glow-purple hover:bg-purple-500 disabled:opacity-40"
               data-testid="drawer-save"
+              title={
+                blockingLengthIssue
+                  ? "Fix the rendered-length problem above before saving"
+                  : undefined
+              }
             >
               Save
             </button>

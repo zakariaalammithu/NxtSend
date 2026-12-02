@@ -12,8 +12,10 @@ import {
   resolveWorkspaceId,
 } from "@/lib/data";
 import {
+  aggregateCampaignStats,
   loadCampaignStats,
   type CampaignStats,
+  type StatsTruncation,
 } from "@/lib/data/campaign-stats";
 import type { Campaign } from "@/types";
 import {
@@ -43,12 +45,24 @@ export default function AnalyticsPage() {
   const [byCampaign, setByCampaign] = React.useState<
     { campaign: Campaign; stats: CampaignStats }[]
   >([]);
+  const [truncation, setTruncation] = React.useState<StatsTruncation | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
+  // UI-21: retry state — bumping this re-runs the load.
+  const [reloadNonce, setReloadNonce] = React.useState(0);
+  // UI-21: filters. The date range filters CAMPAIGNS BY CREATION
+  // DATE (the stats loader has no per-message date filter), and the
+  // campaign filter narrows to one campaign; the totals below are
+  // recomputed from the filtered set, never from a stale aggregate.
+  const [campaignFilter, setCampaignFilter] = React.useState<string>("all");
+  const [dateFrom, setDateFrom] = React.useState("");
+  const [dateTo, setDateTo] = React.useState("");
 
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
+      setIsLoading(true);
+      setLoadError(null);
       try {
         const ws = await resolveWorkspaceId();
         if (!ws) {
@@ -68,6 +82,7 @@ export default function AnalyticsPage() {
         );
         if (cancelled) return;
         setAggregate(result.aggregate);
+        setTruncation(result.truncation);
         setByCampaign(
           list.map((campaign) => ({
             campaign,
@@ -86,32 +101,64 @@ export default function AnalyticsPage() {
     return () => {
       cancelled = true;
     };
-  }, [campaignsRepo, inboxRepo, leadsRepo]);
+  }, [campaignsRepo, inboxRepo, leadsRepo, reloadNonce]);
 
-  // Real recorded totals only. LinkedIn "accepted" has no data source
-  // anywhere in the product, so it is shown as "—", never estimated.
-  // The previous version of this page rendered hard-coded mock
-  // numbers and a decorative date-range toggle; both are removed:
-  // these totals cover all recorded activity, not a selected window.
-  const linkedinSent = aggregate
-    ? aggregate.linkedin.connectionRequestsSent + aggregate.linkedin.messagesSent
+  // Filtered view (UI-21): one campaign and/or campaigns created in
+  // the selected range. The aggregate is recomputed from the filtered
+  // per-campaign stats so distinct-lead counting (WF-08) still holds.
+  const filteredByCampaign = React.useMemo(() => {
+    const from = dateFrom ? new Date(`${dateFrom}T00:00:00`) : null;
+    const to = dateTo ? new Date(`${dateTo}T23:59:59.999`) : null;
+    return byCampaign.filter(({ campaign }) => {
+      if (campaignFilter !== "all" && campaign.id !== campaignFilter) return false;
+      const created = campaign.created_at ? new Date(campaign.created_at) : null;
+      if (from && (!created || created < from)) return false;
+      if (to && (!created || created > to)) return false;
+      return true;
+    });
+  }, [byCampaign, campaignFilter, dateFrom, dateTo]);
+
+  const filteredAggregate = React.useMemo(() => {
+    if (
+      campaignFilter === "all" &&
+      !dateFrom &&
+      !dateTo
+    ) {
+      return aggregate;
+    }
+    if (filteredByCampaign.length === 0) return null;
+    return aggregateCampaignStats(filteredByCampaign.map((r) => r.stats));
+  }, [aggregate, filteredByCampaign, campaignFilter, dateFrom, dateTo]);
+
+  // Real recorded totals only, for the FILTERED set. LinkedIn
+  // "accepted" has no data source anywhere in the product, so it is
+  // shown as "—", never estimated.
+  const shown = filteredAggregate ?? aggregate;
+  const linkedinSent = shown
+    ? shown.linkedin.connectionRequestsSent + shown.linkedin.messagesSent
     : 0;
-  const emailSent = aggregate ? aggregate.email.sent : 0;
+  const emailSent = shown ? shown.email.sent : 0;
   const totalSent = linkedinSent + emailSent;
-  const repliesTotal = aggregate ? aggregate.repliesTotal : 0;
+  // WF-08: the reply rate uses the honest inputs — replies that may
+  // enter the rate over provider-confirmed email sends. Simulated
+  // sends never enter the denominator, and LinkedIn replies are
+  // excluded until LinkedIn sends exist.
+  const replyRatePct = shown
+    ? pct(shown.replyRate.replies, shown.replyRate.sentProviderConfirmed)
+    : "—";
 
   const channelBreakdownData = [
     { name: "LinkedIn", value: linkedinSent },
     { name: "Cold Email", value: emailSent },
   ];
 
-  const performanceData = byCampaign.map(({ campaign, stats }) => ({
+  const performanceData = filteredByCampaign.map(({ campaign, stats }) => ({
     name: campaign.name,
     messages: stats.email.sent,
     connections: stats.linkedin.connectionRequestsSent,
   }));
 
-  const topCampaigns = [...byCampaign]
+  const topCampaigns = [...filteredByCampaign]
     .sort((a, b) => {
       const sentA =
         a.stats.email.sent +
@@ -124,6 +171,67 @@ export default function AnalyticsPage() {
       return sentB - sentA;
     })
     .slice(0, 5);
+
+  // UI-21: CSV export of the FILTERED per-campaign rows — a real
+  // download of what the table shows, not a fixed report.
+  const handleExportCsv = () => {
+    const header = [
+      "Campaign",
+      "Type",
+      "Status",
+      "Prospects",
+      "Sent",
+      "Replies",
+      "Reply rate (provider-confirmed)",
+      "Enrollments total",
+      "Enrollments in progress",
+      "Enrollments completed",
+      "Enrollments stopped",
+      "Executions failed",
+      "Executions stopped",
+      "Meetings booked",
+      "Opened",
+      "Clicked",
+    ];
+    const esc = (v: string | number | null | undefined) => {
+      const text = v === null || v === undefined ? "" : String(v);
+      return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+    const lines = filteredByCampaign.map(({ campaign, stats }) => {
+      const sent =
+        stats.email.sent +
+        stats.linkedin.connectionRequestsSent +
+        stats.linkedin.messagesSent;
+      return [
+        campaign.name,
+        campaign.type,
+        campaign.status,
+        stats.prospects,
+        sent,
+        stats.repliesTotal,
+        pct(stats.replyRate.replies, stats.replyRate.sentProviderConfirmed),
+        stats.enrollments.total,
+        stats.enrollments.inProgress,
+        stats.enrollments.completed,
+        stats.enrollments.stopped,
+        stats.executions.failed,
+        stats.executions.stopped,
+        stats.meetingsBooked,
+        stats.email.opened,
+        stats.email.clicked,
+      ].map(esc).join(",");
+    });
+    const csv = [header.map(esc).join(","), ...lines].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `nxtsend-analytics-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="space-y-7 pb-14">
@@ -139,22 +247,120 @@ export default function AnalyticsPage() {
           </div>
           <p className="mt-1 text-14 text-black-300">
             Totals computed from recorded enrollments, messages and step
-            executions — all recorded activity, not a selected date range.
-            LinkedIn acceptance is shown as “—” because no data source
-            reports it yet.
+            executions. The date range filters campaigns by creation date;
+            the campaign filter narrows to one campaign. LinkedIn
+            acceptance is shown as “—” because no data source reports it
+            yet.
           </p>
         </div>
+        <button
+          type="button"
+          onClick={handleExportCsv}
+          disabled={isLoading || filteredByCampaign.length === 0}
+          className="rounded-xl bg-purple-600 hover:bg-purple-500 px-4 py-2 text-13 font-semibold text-white shadow-glow-purple disabled:opacity-40 shrink-0"
+          data-testid="analytics-export-csv"
+        >
+          Export CSV
+        </button>
+      </div>
+
+      {/* UI-21: filters + retry state. */}
+      <div className="glass-card p-4 flex flex-wrap items-end gap-4">
+        <div>
+          <label htmlFor="analytics-campaign" className="block text-12 text-black-300 mb-1">
+            Campaign
+          </label>
+          <select
+            id="analytics-campaign"
+            value={campaignFilter}
+            onChange={(e) => setCampaignFilter(e.target.value)}
+            className="rounded-xl border border-black-600 bg-black-800 px-3 py-2 text-13 text-white focus:outline-none focus:border-purple-500"
+            data-testid="analytics-campaign-filter"
+          >
+            <option value="all">All campaigns</option>
+            {byCampaign.map(({ campaign }) => (
+              <option key={campaign.id} value={campaign.id}>
+                {campaign.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="analytics-from" className="block text-12 text-black-300 mb-1">
+            Created from
+          </label>
+          <input
+            id="analytics-from"
+            type="date"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            className="rounded-xl border border-black-600 bg-black-800 px-3 py-2 text-13 text-white focus:outline-none focus:border-purple-500"
+          />
+        </div>
+        <div>
+          <label htmlFor="analytics-to" className="block text-12 text-black-300 mb-1">
+            Created to
+          </label>
+          <input
+            id="analytics-to"
+            type="date"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            className="rounded-xl border border-black-600 bg-black-800 px-3 py-2 text-13 text-white focus:outline-none focus:border-purple-500"
+          />
+        </div>
+        {(campaignFilter !== "all" || dateFrom || dateTo) && (
+          <button
+            type="button"
+            onClick={() => {
+              setCampaignFilter("all");
+              setDateFrom("");
+              setDateTo("");
+            }}
+            className="rounded-xl bg-black-800 hover:bg-black-700 px-3 py-2 text-13 font-medium text-white"
+          >
+            Clear filters
+          </button>
+        )}
+        <span className="text-12 text-black-400">
+          {filteredByCampaign.length} of {byCampaign.length} campaigns shown
+          {dateFrom || dateTo ? " · date range applies to campaign creation date" : ""}
+        </span>
       </div>
 
       {loadError && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-600/10 p-3.5 text-13 text-rose-300">
-          {loadError}
+        <div className="rounded-xl border border-rose-500/30 bg-rose-600/10 p-3.5 text-13 text-rose-300 flex flex-wrap items-center justify-between gap-3">
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="rounded-lg bg-rose-600/20 hover:bg-rose-600/30 px-3 py-1.5 text-12 font-semibold text-rose-200"
+            data-testid="analytics-retry"
+          >
+            Retry
+          </button>
         </div>
       )}
 
-      {isLoading || !aggregate ? (
+      {/* WF-09: truncation badge — the stats were computed from the
+          shown records only when the workspace history exceeds the cap. */}
+      {truncation?.truncated && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-600/10 p-3.5 text-13 text-amber-200" data-testid="analytics-truncation">
+          Showing first {truncation.messagesShown} of{" "}
+          {truncation.messagesTotal ?? "unknown"} messages and first{" "}
+          {truncation.executionsShown} of {truncation.executionsTotal ?? "unknown"}{" "}
+          executions — the counts below are computed from those shown
+          records only.
+        </div>
+      )}
+
+      {isLoading || !shown ? (
         <p className="text-13 text-black-400">
-          {isLoading ? "Loading analytics…" : "No analytics data available."}
+          {isLoading
+            ? "Loading analytics…"
+            : filteredByCampaign.length === 0 && byCampaign.length > 0
+              ? "No campaigns match the selected filters."
+              : "No analytics data available."}
         </p>
       ) : (
         <>
@@ -165,13 +371,15 @@ export default function AnalyticsPage() {
               icon={Zap}
               sublabel="recorded sends (email + LinkedIn)"
               isDemo={isDemo}
+              href="/dashboard/campaigns"
             />
             <StatsCard
               label="Meetings booked"
-              value={aggregate.meetingsBooked}
+              value={shown.meetingsBooked}
               icon={CalendarCheck}
               sublabel="manually marked on leads"
               isDemo={isDemo}
+              href="/dashboard/leads"
             />
             <StatsCard
               label="Acceptance Rate"
@@ -182,18 +390,91 @@ export default function AnalyticsPage() {
             />
             <StatsCard
               label="Reply Rate"
-              value={pct(repliesTotal, totalSent)}
+              value={replyRatePct}
               icon={MessageSquare}
-              sublabel="replies / recorded sends"
+              sublabel={
+                shown.replyRate.linkedinRepliesExcluded
+                  ? "replies / provider-confirmed email sends · LinkedIn replies excluded (no LinkedIn sends yet)"
+                  : "replies / provider-confirmed email sends · simulated sends excluded"
+              }
               isDemo={isDemo}
+              href="/dashboard/inbox"
             />
             <StatsCard
               label="Steps Skipped"
-              value={aggregate.executions.skipped}
+              value={shown.executions.skipped}
               icon={TrendingUp}
               sublabel="LinkedIn steps without a provider"
               isDemo={isDemo}
+              href="/dashboard/campaigns"
             />
+          </div>
+
+          {/* WF-19: enrollment-outcome breakdown + WF-09 email
+              engagement, where null means "unavailable", never zero. */}
+          <div className="glass-card p-6" data-testid="enrollment-breakdown">
+            <h3 className="text-16 font-semibold text-white">Enrollment outcomes</h3>
+            <p className="text-12 text-black-400 mt-0.5">
+              Distinct prospects: {shown.prospects} lead
+              {shown.prospects === 1 ? "" : "s"} across the shown campaigns
+              (a lead in two campaigns counts once).
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mt-4 text-center">
+              <div>
+                <p className="text-20 font-bold text-white">{shown.enrollments.inProgress}</p>
+                <p className="text-12 text-black-400">In progress</p>
+              </div>
+              <div>
+                <p className="text-20 font-bold text-white">{shown.enrollments.completed}</p>
+                <p className="text-12 text-black-400">Completed</p>
+              </div>
+              <div>
+                <p className="text-20 font-bold text-white">{shown.enrollments.stopped}</p>
+                <p className="text-12 text-black-400">Stopped</p>
+              </div>
+              <div>
+                <p className="text-20 font-bold text-rose-300">{shown.executions.failed}</p>
+                <p className="text-12 text-black-400">Failed executions</p>
+              </div>
+              <div>
+                <p className="text-20 font-bold text-white">{shown.executions.stopped}</p>
+                <p className="text-12 text-black-400">Stopped executions</p>
+              </div>
+              <div>
+                <p className="text-20 font-bold text-white">{shown.executions.total}</p>
+                <p className="text-12 text-black-400">Executions total</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-5 pt-4 border-t border-black-700/60 text-center">
+              <div>
+                <p className="text-16 font-bold text-white">
+                  {shown.email.opened === null ? "—" : shown.email.opened}
+                </p>
+                <p className="text-12 text-black-400">
+                  Opened{shown.email.opened === null ? " (unavailable)" : ""}
+                </p>
+              </div>
+              <div>
+                <p className="text-16 font-bold text-white">
+                  {shown.email.clicked === null ? "—" : shown.email.clicked}
+                </p>
+                <p className="text-12 text-black-400">
+                  Clicked{shown.email.clicked === null ? " (unavailable)" : ""}
+                </p>
+              </div>
+              <div>
+                <p className="text-16 font-bold text-white">
+                  {shown.email.sentProviderConfirmed}
+                </p>
+                <p className="text-12 text-black-400">Provider-confirmed sends</p>
+              </div>
+              <div>
+                <p className="text-16 font-bold text-white">
+                  {shown.email.sentSimulated}
+                </p>
+                <p className="text-12 text-black-400">Simulated sends (not in reply rate)</p>
+              </div>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -315,7 +596,7 @@ export default function AnalyticsPage() {
                             {stats.repliesTotal}
                           </td>
                           <td className="py-3.5 px-3 text-right font-bold text-emerald-400">
-                            {pct(stats.repliesTotal, sent)}
+                            {pct(stats.replyRate.replies, stats.replyRate.sentProviderConfirmed)}
                           </td>
                         </tr>
                       );

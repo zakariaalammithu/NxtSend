@@ -13,7 +13,9 @@
  * records lifecycle state. Execution lives in src/lib/executor
  * (Round-2 Stage F): the `follow_up_due` worker advances enrollments
  * in active campaigns, sending email steps through the email adapter
- * and recording LinkedIn steps as skipped (no authorized provider).
+ * and BLOCKING LinkedIn steps while no authorized provider is
+ * connected (LNK-01) — launching a LinkedIn-step campaign is refused
+ * here by the LNK-03 guard in `updateCampaign`/`setCampaignStatus`.
  */
 
 import type {
@@ -26,10 +28,14 @@ import type {
   WarmupLimits,
 } from "@/types";
 import { createClient } from "@/lib/supabase/client";
+import { enforcePlanLimit } from "@/lib/billing/limits";
+import { resolveWorkspaceEntitlement } from "@/lib/billing/entitlement";
+import { getLinkedInProviderState } from "@/lib/linkedin/state";
+import type { ProviderState } from "@/lib/env";
 import { MOCK_CAMPAIGNS, MOCK_CAMPAIGN_STEPS } from "@/lib/db/mock/data";
 import { generateId } from "@/lib/utils";
 import { getDataMode, type DataMode } from "./mode";
-import { loadDemoCollection, saveDemoCollection } from "./demo-store";
+import { loadDemoCollection, saveDemoCollection, getDemoStorage } from "./demo-store";
 import { DEMO_USER_ID } from "./workspace";
 import { withCampaignWebhookEvents } from "./webhook-emission";
 import { withFollowUpProducer } from "./followup-producer";
@@ -52,6 +58,15 @@ export interface CreateCampaignInput {
   type: CampaignType;
   status?: CampaignStatus;
   steps: CampaignStepDraft[];
+  /**
+   * WF-17: optional scheduled start. A campaign with a future
+   * `scheduled_start_at` stays draft/scheduled until then; the
+   * executor must skip it before then (see
+   * `isCampaignScheduledInFuture`). Null clears a previous schedule.
+   * Persisted in the `campaigns.scheduled_start_at` column
+   * (migration 041).
+   */
+  scheduled_start_at?: string | null;
   /**
    * Wizard metadata (description, audience source, warm-up limits).
    * The demo backend persists these on the campaign record; the
@@ -111,12 +126,22 @@ export interface CampaignsRepository {
         Campaign,
         "name" | "type" | "status" | "description" | "audience_source" | "warmup_limits" | "warmup_day" | "sender_account_id" | "email_account_id"
       >
-    >
+    > & { scheduled_start_at?: string | null }
   ): Promise<Campaign>;
   replaceCampaignSteps(
     campaignId: string,
     steps: CampaignStepDraft[]
   ): Promise<CampaignStep[]>;
+  /**
+   * WF-04: previous step sets archived by every successful replace
+   * (migration 041 `campaign_step_versions`; demo: localStorage).
+   * Newest first.
+   */
+  listStepVersions(
+    campaignId: string
+  ): Promise<Array<{ version: number; steps: CampaignStepDraft[]; created_at: string }>>;
+  /** WF-04: restore a previously archived step set (replaces current steps). */
+  restoreStepVersion(campaignId: string, version: number): Promise<CampaignStep[]>;
   setCampaignStatus(
     workspaceId: string,
     id: string,
@@ -148,7 +173,12 @@ export interface CampaignsRepository {
    * Removing a missing enrollment is a no-op.
    */
   removeEnrollment(campaignId: string, leadId: string): Promise<void>;
-  listEnrollments(campaignId: string): Promise<EnrollmentRecord[]>;
+  listEnrollments(
+    campaignId: string,
+    opts?: { limit?: number; offset?: number }
+  ): Promise<EnrollmentRecord[]>;
+  /** WF-20: total enrollment count for a campaign (for pagination). */
+  countEnrollments(campaignId: string): Promise<number>;
   /**
    * Advances/mutates one enrollment. Used by the sequence executor
    * (step progress, terminal states); lifecycle UI actions do not
@@ -169,7 +199,349 @@ const STATUS_ACTIVITY: Partial<Record<CampaignStatus, { action: string; verb: st
   paused: { action: "campaign_paused", verb: "paused" },
   archived: { action: "campaign_archived", verb: "archived" },
   draft: { action: "campaign_status_changed", verb: "moved to draft" },
+  // WF-17: a campaign created with a future start persists as
+  // "scheduled" and the daily job flips it to "active" at the time.
+  scheduled: { action: "campaign_status_changed", verb: "scheduled" },
 };
+
+// ============================================================================
+// WF-05 — launch validation (pure; shared by the wizard UI and any
+// future server-side launch endpoint). Returns one error string per
+// blocker; an empty array means the campaign may launch. The LinkedIn
+// provider guard itself (LNK-03, `linkedin_provider_required`) lives
+// in `setCampaignStatus` (Fix-Exec); this function also surfaces the
+// missing-sender-account half so the wizard can name it up front.
+// ============================================================================
+
+export const LINKEDIN_STEP_TYPES: ReadonlySet<StepType> = new Set<StepType>([
+  "connection_request",
+  "linkedin_message",
+  "like_post",
+  "view_profile",
+  "endorse_skills",
+]);
+
+// ============================================================================
+// LNK-03 — server-side LinkedIn launch guard (Fix-Exec). A campaign
+// whose sequence contains LinkedIn steps may NOT move to `active`
+// while no LinkedIn provider is connected: the executor would only
+// block its steps, so launching would silently send nothing. Draft
+// creation stays allowed. The error carries code
+// `linkedin_provider_required` so UI surfaces can name the blocker.
+// ============================================================================
+
+export const LINKEDIN_PROVIDER_REQUIRED_CODE = "linkedin_provider_required";
+
+export class LinkedInProviderRequiredError extends Error {
+  readonly code = LINKEDIN_PROVIDER_REQUIRED_CODE;
+  constructor() {
+    super(
+      "linkedin_provider_required: this campaign has LinkedIn steps but no LinkedIn provider is connected, so launching would send nothing. Connect an approved LinkedIn provider first, or remove the LinkedIn steps."
+    );
+    this.name = "LinkedInProviderRequiredError";
+  }
+}
+
+/**
+ * Throws `LinkedInProviderRequiredError` when `steps` contain a
+ * LinkedIn step and the provider is not connected. `providerState`
+ * is injectable for tests (a connected provider cannot be simulated
+ * through env/mode in this build — the state never becomes
+ * "connected" without a real verified adapter).
+ */
+export function assertLinkedInLaunchAllowed(
+  steps: Array<{ step_type: StepType }>,
+  providerState: ProviderState = getLinkedInProviderState()
+): void {
+  if (!steps.some((s) => LINKEDIN_STEP_TYPES.has(s.step_type))) return;
+  if (providerState === "connected") return;
+  throw new LinkedInProviderRequiredError();
+}
+
+export const MESSAGE_STEP_TYPES: ReadonlySet<StepType> = new Set<StepType>([
+  "connection_request",
+  "linkedin_message",
+  "email",
+]);
+
+export interface LaunchValidationInput {
+  name: string;
+  steps: Array<{ step_type: StepType; content?: string | null; subject?: string | null }>;
+  sender_account_id?: string | null;
+  email_account_id?: string | null;
+  /** Enrolled leads; 0 means the campaign would launch to nobody. */
+  enrolledLeadCount: number;
+  /** Names of OTHER campaigns in the workspace (for duplicate detection). */
+  existingNames?: string[];
+}
+
+export function validateCampaignLaunch(input: LaunchValidationInput): string[] {
+  const errors: string[] = [];
+  if (!input.name.trim()) {
+    errors.push("Campaign name is required.");
+  }
+  if (input.steps.length === 0) {
+    errors.push("Add at least one step before launching.");
+  }
+  const hasEmail = input.steps.some((s) => s.step_type === "email");
+  const hasLinkedIn = input.steps.some((s) => LINKEDIN_STEP_TYPES.has(s.step_type));
+  input.steps.forEach((step, i) => {
+    if (
+      MESSAGE_STEP_TYPES.has(step.step_type) &&
+      !(step.content ?? "").trim() &&
+      !(step.subject ?? "").trim()
+    ) {
+      errors.push(
+        `Step ${i + 1} (${step.step_type}) has no message content — write the message or remove the step.`
+      );
+    }
+  });
+  if (hasEmail && !input.email_account_id) {
+    errors.push(
+      "This sequence sends email but no email account is connected — connect an email account before launching."
+    );
+  }
+  if (hasLinkedIn && !input.sender_account_id) {
+    errors.push(
+      "This sequence has LinkedIn steps but no LinkedIn sender account is selected — pick a sender account before launching."
+    );
+  }
+  if (input.enrolledLeadCount === 0) {
+    errors.push(
+      "No leads are enrolled — launching now would send to nobody. Enroll at least one lead first."
+    );
+  }
+  const nameKey = input.name.trim().toLowerCase();
+  if (
+    nameKey &&
+    (input.existingNames ?? []).some((n) => n.trim().toLowerCase() === nameKey)
+  ) {
+    errors.push(`A campaign named "${input.name.trim()}" already exists — pick a different name.`);
+  }
+  return errors;
+}
+
+// ============================================================================
+// WF-17 — scheduled start
+// ============================================================================
+
+/** Campaigns carry `scheduled_start_at` at runtime (migration 041
+ *  column); the shared Campaign type predates the column, so access
+ *  goes through this helper rather than a type change. */
+export function getCampaignScheduledStartAt(campaign: Campaign): string | null {
+  const value = (campaign as Campaign & { scheduled_start_at?: unknown })
+    .scheduled_start_at;
+  return typeof value === "string" && value ? value : null;
+}
+
+/** True when the campaign is scheduled for a future start (the
+ *  executor must skip it until then; a null/invalid/past value
+ *  means "not scheduled"). */
+export function isCampaignScheduledInFuture(
+  campaign: Campaign,
+  now: Date = new Date()
+): boolean {
+  const at = getCampaignScheduledStartAt(campaign);
+  if (!at) return false;
+  const start = new Date(at);
+  if (Number.isNaN(start.getTime())) return false;
+  return start.getTime() > now.getTime();
+}
+
+// ============================================================================
+// WF-16 — workspace timezone (pure helpers)
+// ============================================================================
+
+/**
+ * Validates an IANA timezone name; anything unknown/empty falls back
+ * to UTC rather than throwing (a bad stored value must never break
+ * sending math). The executor's safety window and warm-up day
+ * boundaries call this before doing any timezone math (Fix-Exec
+ * wires it into the gate; the setting itself is stored by migration
+ * 041 on `workspaces.timezone` / `workspace_safety_settings.timezone`
+ * and edited from workspace settings).
+ */
+export function resolveWorkspaceTimezone(raw?: string | null): string {
+  if (!raw || typeof raw !== "string") return "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: raw });
+    return raw;
+  } catch {
+    return "UTC";
+  }
+}
+
+const ISO_WEEKDAY: Record<string, number> = {
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+  Sun: 7,
+};
+
+/** Date/time parts of `date` as seen in `timeZone`. */
+export function partsInTimezone(
+  date: Date,
+  timeZone: string
+): { year: number; month: number; day: number; hour: number; minute: number; weekdayIso: number } {
+  const tz = resolveWorkspaceTimezone(timeZone);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    hourCycle: "h23",
+    weekday: "short",
+  }).formatToParts(date);
+  const get = (type: string): string =>
+    parts.find((p) => p.type === type)?.value ?? "";
+  return {
+    year: Number(get("year")),
+    month: Number(get("month")),
+    day: Number(get("day")),
+    hour: Number(get("hour")),
+    minute: Number(get("minute")),
+    weekdayIso: ISO_WEEKDAY[get("weekday")] ?? 0,
+  };
+}
+
+function minutesOf(hhmm: string): number | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/**
+ * Is `now` inside the workspace working-hours window, interpreted in
+ * the workspace timezone (WF-16)? `workingDays` are ISO weekday
+ * numbers (1 = Monday … 7 = Sunday). An unparseable window reads as
+ * "outside hours" (fail closed); end <= start means an empty window.
+ */
+export function isWithinWorkingWindowInTimezone(
+  now: Date,
+  workingHoursStart: string,
+  workingHoursEnd: string,
+  workingDays: number[],
+  timeZone: string
+): boolean {
+  const start = minutesOf(workingHoursStart);
+  const end = minutesOf(workingHoursEnd);
+  if (start === null || end === null || end <= start) return false;
+  const parts = partsInTimezone(now, timeZone);
+  if (!workingDays.includes(parts.weekdayIso)) return false;
+  const at = parts.hour * 60 + parts.minute;
+  return at >= start && at < end;
+}
+
+/**
+ * UTC instant of local midnight starting the day that contains
+ * `date` in `timeZone` — the timezone-aware day boundary warm-up
+ * and daily-cap math must use instead of UTC midnight (WF-16).
+ */
+export function dayStartInTimezone(date: Date, timeZone: string): Date {
+  const tz = resolveWorkspaceTimezone(timeZone);
+  const parts = partsInTimezone(date, tz);
+  // The wall-clock reading of an instant, expressed as a UTC epoch —
+  // built from formatToParts so it never depends on the runtime's own
+  // local timezone (Date.parse of a locale string would).
+  const wallAsUtc = (instant: Date): number => {
+    const fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    const get = (type: Intl.DateTimeFormatPartTypes): number =>
+      Number(fmt.formatToParts(instant).find((x) => x.type === type)?.value ?? 0);
+    let hour = get("hour");
+    let day = get("day");
+    if (hour === 24) {
+      hour = 0;
+      day += 1;
+    }
+    return Date.UTC(get("year"), get("month") - 1, day, hour, get("minute"), get("second"));
+  };
+  // The true midnight is the instant whose wall reading is exactly
+  // the target date at 00:00:00. Fixed-point iteration on the error
+  // (wall reading − target wall time): one pass handles the offset, a
+  // second settles it across a DST transition inside the same day.
+  // (Blindly re-subtracting the offset a second time subtracts it
+  // twice and lands a day early — the earlier version of this helper
+  // did exactly that.)
+  const targetWall = Date.UTC(parts.year, parts.month - 1, parts.day, 0, 0, 0);
+  let guess = targetWall;
+  for (let i = 0; i < 3; i++) {
+    const error = wallAsUtc(new Date(guess)) - targetWall;
+    if (error === 0) break;
+    guess -= error;
+  }
+  return new Date(guess);
+}
+
+// ============================================================================
+// WF-04 — step-draft validation (shared by both backends so a bad
+// draft is rejected BEFORE any delete runs)
+// ============================================================================
+
+const KNOWN_STEP_TYPES: ReadonlySet<string> = new Set([
+  "connection_request",
+  "linkedin_message",
+  "email",
+  "wait",
+  "condition",
+  "like_post",
+  "view_profile",
+  "endorse_skills",
+]);
+
+export function validateStepDrafts(steps: CampaignStepDraft[]): string | null {
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    if (!KNOWN_STEP_TYPES.has(s.step_type)) {
+      return `Step ${i + 1} has an unknown step_type "${s.step_type}".`;
+    }
+    if (!Number.isFinite(s.delay_hours) || s.delay_hours < 0) {
+      return `Step ${i + 1} has an invalid delay_hours (${String(s.delay_hours)}).`;
+    }
+  }
+  return null;
+}
+
+export interface StepVersionRecord {
+  version: number;
+  steps: CampaignStepDraft[];
+  created_at: string;
+}
+
+const DEMO_STEP_VERSIONS_KEY = "nxtsend_demo_campaign_step_versions_v1";
+
+function loadDemoStepVersions(): Record<string, StepVersionRecord[]> {
+  try {
+    const raw = getDemoStorage().getItem(DEMO_STEP_VERSIONS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, StepVersionRecord[]>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDemoStepVersions(all: Record<string, StepVersionRecord[]>): void {
+  try {
+    getDemoStorage().setItem(DEMO_STEP_VERSIONS_KEY, JSON.stringify(all));
+  } catch {
+    // Demo storage full/unavailable — versions are best-effort; the
+    // replace itself already succeeded or failed on its own merits.
+  }
+}
 
 // ============================================================================
 // Demo backend
@@ -269,6 +641,12 @@ class DemoCampaignsRepository implements CampaignsRepository {
         ? { email_account_id: input.email_account_id }
         : {}),
     };
+    // WF-17: scheduled start rides on the record in demo mode (the
+    // Supabase backend writes the real column — see below).
+    if (input.scheduled_start_at !== undefined) {
+      (campaign as Campaign & { scheduled_start_at?: string | null }).scheduled_start_at =
+        input.scheduled_start_at;
+    }
     const campaigns = this.loadCampaigns();
     campaigns.unshift(campaign);
     this.saveCampaigns(campaigns);
@@ -289,8 +667,13 @@ class DemoCampaignsRepository implements CampaignsRepository {
         Campaign,
         "name" | "type" | "status" | "description" | "audience_source" | "warmup_limits" | "warmup_day" | "sender_account_id" | "email_account_id"
       >
-    >
+    > & { scheduled_start_at?: string | null }
   ): Promise<Campaign> {
+    // LNK-03: launching a LinkedIn-step campaign requires a
+    // connected LinkedIn provider (server-side enforcement).
+    if (patch.status === "active") {
+      assertLinkedInLaunchAllowed(await this.getCampaignSteps(id));
+    }
     const campaigns = this.loadCampaigns();
     const idx = campaigns.findIndex((c) => c.id === id);
     if (idx < 0) throw new Error(`Campaign not found: ${id}`);
@@ -308,6 +691,29 @@ class DemoCampaignsRepository implements CampaignsRepository {
     campaignId: string,
     steps: CampaignStepDraft[]
   ): Promise<CampaignStep[]> {
+    // WF-04 (demo): validate BEFORE deleting anything, and archive
+    // the previous set first — a failed replace leaves the campaign
+    // exactly as it was.
+    const validationError = validateStepDrafts(steps);
+    if (validationError) {
+      throw new Error(`Failed to replace campaign steps: ${validationError}`);
+    }
+    const previous = await this.getCampaignSteps(campaignId);
+    const allVersions = loadDemoStepVersions();
+    const versions = allVersions[campaignId] ?? [];
+    versions.unshift({
+      version: versions.length + 1,
+      steps: previous.map((s) => ({
+        step_type: s.step_type,
+        delay_hours: s.delay_hours,
+        subject: s.subject,
+        content: s.content,
+        config: s.config,
+      })),
+      created_at: new Date().toISOString(),
+    });
+    allVersions[campaignId] = versions.slice(0, 20);
+    saveDemoStepVersions(allVersions);
     const others = this.loadSteps().filter((s) => s.campaign_id !== campaignId);
     const mine: CampaignStep[] = steps.map((s, i) => ({
       id: `step_${generateId()}`,
@@ -321,6 +727,21 @@ class DemoCampaignsRepository implements CampaignsRepository {
     }));
     this.saveSteps([...others, ...mine]);
     return mine;
+  }
+
+  async listStepVersions(campaignId: string): Promise<StepVersionRecord[]> {
+    return loadDemoStepVersions()[campaignId] ?? [];
+  }
+
+  async restoreStepVersion(
+    campaignId: string,
+    version: number
+  ): Promise<CampaignStep[]> {
+    const record = (loadDemoStepVersions()[campaignId] ?? []).find(
+      (v) => v.version === version
+    );
+    if (!record) throw new Error(`Step version ${version} not found for campaign ${campaignId}`);
+    return this.replaceCampaignSteps(campaignId, record.steps);
   }
 
   async setCampaignStatus(
@@ -460,10 +881,21 @@ class DemoCampaignsRepository implements CampaignsRepository {
     );
   }
 
-  async listEnrollments(campaignId: string): Promise<EnrollmentRecord[]> {
-    return this.loadEnrollments()
+  async listEnrollments(
+    campaignId: string,
+    opts?: { limit?: number; offset?: number }
+  ): Promise<EnrollmentRecord[]> {
+    // WF-20: paginate — the detail page must not pull every enrollment.
+    const all = this.loadEnrollments()
       .filter((e) => e.campaign_id === campaignId)
       .sort((a, b) => b.enrolled_at.localeCompare(a.enrolled_at));
+    if (opts?.limit === undefined) return all;
+    return all.slice(opts.offset ?? 0, (opts.offset ?? 0) + opts.limit);
+  }
+
+  async countEnrollments(campaignId: string): Promise<number> {
+    return this.loadEnrollments().filter((e) => e.campaign_id === campaignId)
+      .length;
   }
 
   async updateEnrollment(
@@ -514,7 +946,7 @@ function rowToCampaign(row: Row): Campaign {
     row.config && typeof row.config === "object"
       ? (row.config as Record<string, unknown>)
       : {};
-  return {
+  const campaign: Campaign = {
     id: String(row.id),
     workspace_id: String(row.workspace_id),
     name: String(row.name ?? ""),
@@ -552,6 +984,14 @@ function rowToCampaign(row: Row): Campaign {
         }
       : {}),
   };
+  // WF-17: scheduled start is a real column (migration 041). The
+  // shared Campaign type predates it, so it rides on the object at
+  // runtime and is read via getCampaignScheduledStartAt().
+  if (typeof row.scheduled_start_at === "string" && row.scheduled_start_at) {
+    (campaign as Campaign & { scheduled_start_at?: string | null }).scheduled_start_at =
+      row.scheduled_start_at;
+  }
+  return campaign;
 }
 
 function rowToStep(row: Row): CampaignStep {
@@ -653,6 +1093,23 @@ class SupabaseCampaignsRepository implements CampaignsRepository {
     input: CreateCampaignInput
   ): Promise<Campaign> {
     const supabase = this.client();
+    // SEC-15: plan quota is enforced server-side before the insert —
+    // a free workspace cannot create a 4th campaign. The effective
+    // plan comes from the subscription row (never workspaces.plan).
+    await enforcePlanLimit({
+      metric: "campaigns",
+      additional: 1,
+      resolvePlan: async () =>
+        (await resolveWorkspaceEntitlement(supabase, workspaceId)).plan,
+      countUsed: async () => {
+        const { count, error } = await supabase
+          .from("campaigns")
+          .select("id", { count: "exact", head: true })
+          .eq("workspace_id", workspaceId);
+        if (error) throw new Error(`Failed to check campaign quota: ${error.message}`);
+        return count ?? 0;
+      },
+    });
     const createdBy = await this.actorId();
     // Wizard metadata persists in the `config` JSONB column
     // (migration 011); rowToCampaign reads it back on every load.
@@ -672,6 +1129,12 @@ class SupabaseCampaignsRepository implements CampaignsRepository {
           : {}),
         ...(input.email_account_id !== undefined
           ? { email_account_id: input.email_account_id }
+          : {}),
+        // WF-17: scheduled start (migration 041 column) — written
+        // only when the caller provides it, so classic creates keep
+        // working before 041 is applied.
+        ...(input.scheduled_start_at !== undefined
+          ? { scheduled_start_at: input.scheduled_start_at }
           : {}),
       })
       .select("*")
@@ -695,14 +1158,22 @@ class SupabaseCampaignsRepository implements CampaignsRepository {
         Campaign,
         "name" | "type" | "status" | "description" | "audience_source" | "warmup_limits" | "warmup_day" | "sender_account_id" | "email_account_id"
       >
-    >
+    > & { scheduled_start_at?: string | null }
   ): Promise<Campaign> {
+    // LNK-03: launching a LinkedIn-step campaign requires a
+    // connected LinkedIn provider (server-side enforcement).
+    if (patch.status === "active") {
+      assertLinkedInLaunchAllowed(await this.getCampaignSteps(id));
+    }
     const dbPatch: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
     };
     if (patch.name !== undefined) dbPatch.name = patch.name;
     if (patch.type !== undefined) dbPatch.type = patch.type;
     if (patch.status !== undefined) dbPatch.status = patch.status;
+    // WF-17: null clears a previous schedule.
+    if (patch.scheduled_start_at !== undefined)
+      dbPatch.scheduled_start_at = patch.scheduled_start_at;
     // Account references are plain columns (migration 011); null
     // clears the reference (e.g. after the account was deleted).
     if (patch.sender_account_id !== undefined)
@@ -737,11 +1208,70 @@ class SupabaseCampaignsRepository implements CampaignsRepository {
     return rowToCampaign(data as Row);
   }
 
+  /**
+   * WF-04: atomic step replacement through the migration-041 RPC
+   * `replace_steps_tx` — delete + insert + version bump + archiving
+   * the previous set happen in ONE database transaction, so an insert
+   * failure can never leave the campaign step-less. Falls back to the
+   * legacy delete-then-insert ONLY when the RPC does not exist yet
+   * (041 not applied); the fallback validates the drafts first and
+   * archives the previous set best-effort before deleting.
+   */
   async replaceCampaignSteps(
     campaignId: string,
     steps: CampaignStepDraft[]
   ): Promise<CampaignStep[]> {
     const supabase = this.client();
+    const validationError = validateStepDrafts(steps);
+    if (validationError) {
+      throw new Error(`Failed to replace campaign steps: ${validationError}`);
+    }
+    const payload = steps.map((s) => ({
+      step_type: s.step_type,
+      delay_hours: s.delay_hours,
+      subject: s.subject ?? null,
+      content: s.content ?? null,
+      config: s.config ?? {},
+    }));
+    const { data, error } = await supabase.rpc("replace_steps_tx", {
+      p_campaign_id: campaignId,
+      p_steps: payload,
+    });
+    if (!error) {
+      return ((data ?? []) as Row[]).map((r) => rowToStep(r));
+    }
+    const message = error.message ?? "";
+    const rpcMissing =
+      message.includes("replace_steps_tx") ||
+      message.includes("Could not find the function") ||
+      message.includes("PGRST202") ||
+      message.includes("function public.replace_steps_tx") ||
+      /does not exist/i.test(message);
+    if (!rpcMissing) {
+      // The RPC ran and failed (e.g. an invalid step_type): the
+      // transaction rolled back, the previous steps survived — surface
+      // the failure, do NOT fall back to the non-atomic path.
+      throw new Error(`Failed to replace campaign steps: ${message}`);
+    }
+    // Legacy path (pre-041 database): archive first, then delete+insert.
+    const previous = await this.getCampaignSteps(campaignId);
+    try {
+      const versions = await this.listStepVersions(campaignId);
+      const nextVersion = (versions[0]?.version ?? 0) + 1;
+      await supabase.from("campaign_step_versions").insert({
+        campaign_id: campaignId,
+        version: nextVersion,
+        steps: previous.map((s) => ({
+          step_type: s.step_type,
+          delay_hours: s.delay_hours,
+          subject: s.subject,
+          content: s.content,
+          config: s.config,
+        })),
+      });
+    } catch (err) {
+      console.error("[NxtSend] Failed to archive previous step set:", err);
+    }
     const { error: delError } = await supabase
       .from("campaign_steps")
       .delete()
@@ -759,14 +1289,47 @@ class SupabaseCampaignsRepository implements CampaignsRepository {
       content: s.content ?? null,
       config: s.config ?? {},
     }));
-    const { data, error } = await supabase
+    const { data: inserted, error: insertError } = await supabase
       .from("campaign_steps")
       .insert(rows)
       .select("*");
-    if (error) {
-      throw new Error(`Failed to save campaign steps: ${error.message}`);
+    if (insertError) {
+      throw new Error(`Failed to save campaign steps: ${insertError.message}`);
     }
-    return (data ?? []).map((r) => rowToStep(r as Row));
+    return (inserted ?? []).map((r) => rowToStep(r as Row));
+  }
+
+  async listStepVersions(campaignId: string): Promise<StepVersionRecord[]> {
+    const { data, error } = await this.client()
+      .from("campaign_step_versions")
+      .select("version, steps, created_at")
+      .eq("campaign_id", campaignId)
+      .order("version", { ascending: false })
+      .limit(20);
+    if (error) return [];
+    return (data ?? []).map((r) => {
+      const row = r as Row;
+      const steps = Array.isArray(row.steps)
+        ? (row.steps as CampaignStepDraft[])
+        : [];
+      return {
+        version: Number(row.version ?? 0),
+        steps,
+        created_at: String(row.created_at ?? ""),
+      };
+    });
+  }
+
+  async restoreStepVersion(
+    campaignId: string,
+    version: number
+  ): Promise<CampaignStep[]> {
+    const versions = await this.listStepVersions(campaignId);
+    const record = versions.find((v) => v.version === version);
+    if (!record) {
+      throw new Error(`Step version ${version} not found for campaign ${campaignId}`);
+    }
+    return this.replaceCampaignSteps(campaignId, record.steps);
   }
 
   async setCampaignStatus(
@@ -819,7 +1382,26 @@ class SupabaseCampaignsRepository implements CampaignsRepository {
 
   async deleteCampaign(workspaceId: string, id: string): Promise<void> {
     const campaign = await this.getCampaign(workspaceId, id);
-    const { error } = await this.client()
+    const supabase = this.client();
+    // WF-23: delete children EXPLICITLY — do not rely solely on the
+    // FK ON DELETE CASCADE (which only holds if migration 001 was
+    // applied live, something the repo cannot prove). Messages keep
+    // their history: their campaign_id is SET NULL by the FK.
+    for (const table of [
+      "campaign_step_versions",
+      "campaign_steps",
+      "campaign_enrollments",
+      "campaign_activity",
+    ]) {
+      const { error } = await supabase
+        .from(table)
+        .delete()
+        .eq("campaign_id", id);
+      if (error) {
+        throw new Error(`Failed to delete campaign children (${table}): ${error.message}`);
+      }
+    }
+    const { error } = await supabase
       .from("campaigns")
       .delete()
       .eq("id", id)
@@ -908,12 +1490,21 @@ class SupabaseCampaignsRepository implements CampaignsRepository {
     if (error) throw new Error(`Failed to remove enrollment: ${error.message}`);
   }
 
-  async listEnrollments(campaignId: string): Promise<EnrollmentRecord[]> {
-    const { data, error } = await this.client()
+  async listEnrollments(
+    campaignId: string,
+    opts?: { limit?: number; offset?: number }
+  ): Promise<EnrollmentRecord[]> {
+    // WF-20: server-side pagination — never fetch all enrollments.
+    let query = this.client()
       .from("campaign_enrollments")
       .select("*")
       .eq("campaign_id", campaignId)
       .order("enrolled_at", { ascending: false });
+    if (opts?.limit !== undefined) {
+      const offset = opts.offset ?? 0;
+      query = query.range(offset, offset + opts.limit - 1);
+    }
+    const { data, error } = await query;
     if (error) throw new Error(`Failed to load enrollments: ${error.message}`);
     return (data ?? []).map((r) => {
       const row = r as Row;
@@ -927,6 +1518,15 @@ class SupabaseCampaignsRepository implements CampaignsRepository {
         last_step_at: (row.last_step_at as string | null) ?? null,
       };
     });
+  }
+
+  async countEnrollments(campaignId: string): Promise<number> {
+    const { count, error } = await this.client()
+      .from("campaign_enrollments")
+      .select("id", { count: "exact", head: true })
+      .eq("campaign_id", campaignId);
+    if (error) throw new Error(`Failed to count enrollments: ${error.message}`);
+    return count ?? 0;
   }
 
   async updateEnrollment(

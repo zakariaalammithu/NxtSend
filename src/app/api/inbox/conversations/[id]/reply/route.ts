@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { resolveInboxContext } from "@/lib/server/inbox";
 import { createAdminClient } from "@/lib/supabase/server";
+import { readValidatedJsonBody } from "@/lib/validation/helpers";
+import { inboxReplySchema } from "@/lib/validation/schemas";
 import {
   ResendEmailAdapter,
   createConversationRoutingAdapter,
   type EmailProviderAdapter,
 } from "@/lib/email";
 import { sendInboxReply, type ReplyFailureCode, type ReplyVoiceNote } from "@/lib/inbox/reply";
+import { createLinkedInAdapter } from "@/lib/linkedin";
 import { emitPlatformEvent } from "@/lib/integrations/rest/emit";
 import {
   createPlatformStore,
@@ -36,7 +39,13 @@ const FAILURE_STATUS: Record<ReplyFailureCode, number> = {
 
 /**
  * POST /api/inbox/conversations/[id]/reply
- * Body: { content: string, subject?: string, idempotencyKey: string }
+ * Body: { content?: string, subject?: string, idempotencyKey: string, voiceNote?: {...} }
+ * (content may be empty for a voice-only reply; see inboxReplySchema
+ * and sendInboxReply — the 16 MiB body cap exists because a voice
+ * note can ride inline as base64 audio.) LinkedIn conversations
+ * dispatch through the injected LinkedIn adapter (LNK-04): with the
+ * NotConfigured adapter they are refused with `linkedin_unavailable`
+ * (HTTP 422) — no authorized LinkedIn provider exists.
  *
  * The real reply send path (see src/lib/inbox/reply.ts): the attempt is
  * persisted first under the idempotency key, then sent through the
@@ -44,8 +53,9 @@ const FAILURE_STATUS: Record<ReplyFailureCode, number> = {
  * any provider call — and the row ends in exactly the provider's
  * outcome (`sent` only with a provider message ID; `simulated` in Demo
  * Mode, never "delivered"). Retrying with the same idempotency key
- * re-uses the row and can never send twice. LinkedIn conversations are
- * refused: no authorized LinkedIn provider exists.
+ * re-uses the row and can never send twice. LinkedIn conversations
+ * dispatch through the LinkedIn adapter and are refused with
+ * `linkedin_unavailable` while no authorized provider is connected.
  */
 export async function POST(
   req: Request,
@@ -56,17 +66,16 @@ export async function POST(
     return NextResponse.json({ error: ctx.error }, { status: ctx.status });
   }
 
-  let body: {
-    content?: unknown;
-    subject?: unknown;
-    idempotencyKey?: unknown;
-    voiceNote?: unknown;
-  } = {};
-  try {
-    body = (await req.json()) as typeof body;
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
+  // SEC-07: the body is validated before the reply is built —
+  // idempotencyKey is required, content may be empty only with a
+  // voice note, and the voice-note fields are type-checked. The
+  // 16 MiB cap (not the default 256 KiB) exists because inline
+  // base64 audio is legitimately large here.
+  const parsedBody = await readValidatedJsonBody(req, inboxReplySchema, {
+    maxBytes: 16 * 1024 * 1024,
+  });
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
   // Voice note (P6 Stage C): the client sends either inline audio
   // (Demo Mode — stored as a data: URL, nothing leaves the browser
@@ -75,12 +84,12 @@ export async function POST(
   // here so the attachment is real). A path outside the caller's
   // workspace is refused outright.
   let voiceNote: ReplyVoiceNote | undefined;
-  if (body.voiceNote && typeof body.voiceNote === "object") {
-    const vn = body.voiceNote as Record<string, unknown>;
+  if (body.voiceNote) {
+    const vn = body.voiceNote;
     const durationSec =
       typeof vn.durationSec === "number" ? Math.max(0, Math.round(vn.durationSec)) : null;
-    const language = typeof vn.language === "string" ? vn.language : null;
-    const transcript = typeof vn.transcript === "string" ? vn.transcript : null;
+    const language = vn.language ?? null;
+    const transcript = vn.transcript ?? null;
     if (typeof vn.path === "string" && vn.path) {
       if (!isWorkspaceVoicePath(ctx.workspaceId, vn.path)) {
         return NextResponse.json(
@@ -106,7 +115,7 @@ export async function POST(
       const built = buildVoiceAttachment({
         contentType: vn.contentType,
         contentBase64: vn.dataBase64,
-        filename: typeof vn.filename === "string" ? vn.filename : undefined,
+        filename: vn.filename,
       });
       if (!built.ok) {
         return NextResponse.json({ error: built.error }, { status: 400 });
@@ -140,14 +149,13 @@ export async function POST(
   }
 
   const outcome = await sendInboxReply(
-    { repo: ctx.repo, adapter },
+    { repo: ctx.repo, adapter, linkedinAdapter: createLinkedInAdapter() },
     {
       workspaceId: ctx.workspaceId,
       conversationId: params.id,
-      content: typeof body.content === "string" ? body.content : "",
-      subject: typeof body.subject === "string" ? body.subject : undefined,
-      idempotencyKey:
-        typeof body.idempotencyKey === "string" ? body.idempotencyKey : "",
+      content: body.content ?? "",
+      subject: body.subject,
+      idempotencyKey: body.idempotencyKey,
       voiceNote,
       // `conversation.reply_created`: emitted server-side (fans out to Zapier + n8n)
       // after a terminal sent/simulated outcome (never on failure

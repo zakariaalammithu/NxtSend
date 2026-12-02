@@ -342,7 +342,10 @@ describe("aggregateCampaignStats", () => {
     const b = computeCampaignStats(
       "cmp_2",
       source({
-        enrollments: [enrollment({ id: "e2", campaign_id: "cmp_2" })],
+        // WF-08: distinct leads — a second enrollment of the SAME lead
+        // would count once in the aggregate, so this campaign enrolls
+        // a different lead for the summing assertion.
+        enrollments: [enrollment({ id: "e2", campaign_id: "cmp_2", lead_id: "lead_2" })],
         emailEvents: null,
       })
     );

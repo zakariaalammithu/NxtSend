@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { DemoBanner, Badge } from "@/components/ui";
 import { formatDate, generateId } from "@/lib/utils";
+import { getInboxRepository, DEMO_USER_ID } from "@/lib/data";
+import { createClient } from "@/lib/supabase/client";
 import {
   deriveReplySubject,
   type ConversationSummary,
@@ -62,6 +64,8 @@ interface ThreadResponse {
   emailState: ProviderState;
   conversation: InboxConversation;
   messages: InboxMessage[];
+  /** Full message count (WF-11): messages holds one page only. */
+  total?: number;
   unreadCount: number;
 }
 
@@ -78,6 +82,38 @@ type ComposerNoteTone = "simulated" | "ai" | "error" | "info";
 
 function announceUnreadChanged() {
   window.dispatchEvent(new Event("nxtsend:inbox-unread-changed"));
+}
+
+/**
+ * WF-22: full timestamp with the viewer's timezone, e.g.
+ * "2 Dec 2026, 15:04 GMT+6". Used in title attributes (hover) and in
+ * the message detail line, so a time is never shown without its
+ * timezone. Falls back to the raw string when unparseable.
+ */
+function formatDateTimeTz(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZoneName: "short",
+    }).format(d);
+  } catch {
+    return d.toLocaleString();
+  }
+}
+
+function formatTimeShort(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(d);
+  } catch {
+    return "";
+  }
 }
 
 /** Honest, state-derived copy for the email provider banner. */
@@ -110,10 +146,24 @@ export default function InboxPage() {
 
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [thread, setThread] = React.useState<ThreadResponse | null>(null);
+  // WF-11: server-side thread paging. The route returns up to 500
+  // messages (oldest first) plus the exact total; a thread longer
+  // than that loads its NEWEST window instead, and "Load older"
+  // pages backwards through the thread. `threadOffset` is the
+  // offset of the oldest loaded message (0 = whole thread loaded).
+  const THREAD_WINDOW = 50;
+  const [threadShown, setThreadShown] = React.useState(THREAD_WINDOW);
+  const [threadOffset, setThreadOffset] = React.useState(0);
+  const [threadLoadingOlder, setThreadLoadingOlder] = React.useState(false);
   const [threadLoading, setThreadLoading] = React.useState(false);
   const [threadError, setThreadError] = React.useState<string | null>(null);
 
   const [replyText, setReplyText] = React.useState("");
+  // WF-12: draft autosave state. A draft is only autosaved once it has
+  // been restored for the open conversation, so opening a thread can
+  // never wipe a stored draft with the empty composer.
+  const [draftStatus, setDraftStatus] = React.useState<string | null>(null);
+  const draftRestoredRef = React.useRef<Set<string>>(new Set());
   const [voiceLanguage, setVoiceLanguage] = useVoiceLanguage();
   const [voiceNote, setVoiceNote] = React.useState<ComposerVoiceNote | null>(null);
   const [subject, setSubject] = React.useState("");
@@ -125,6 +175,9 @@ export default function InboxPage() {
   // drafts and the workspace's queued replies, all workspace-scoped.
   const snippetsRepo = React.useMemo(() => getPromptSnippetsRepository(), []);
   const scheduledRepo = React.useMemo(() => getScheduledRepliesRepository(), []);
+  // WF-12: draft persistence through the inbox repository — demo mode
+  // persists to the local demo store, live mode to inbox_drafts.
+  const inboxRepo = React.useMemo(() => getInboxRepository(), []);
   const [workspaceId, setWorkspaceId] = React.useState<string | null>(null);
   const [snippets, setSnippets] = React.useState<PromptSnippet[]>([]);
   const [snippetPickerOpen, setSnippetPickerOpen] = React.useState(false);
@@ -143,6 +196,27 @@ export default function InboxPage() {
   const [showScheduled, setShowScheduled] = React.useState(false);
   const [cancellingId, setCancellingId] = React.useState<string | null>(null);
   const isDemoMode = snippetsRepo.mode === "demo";
+  // WF-12: drafts are per-user (inbox_drafts PK includes user_id).
+  const [userId, setUserId] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (isDemoMode) {
+      setUserId(DEMO_USER_ID);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const supabase = createClient();
+        const { data } = (await supabase?.auth.getUser()) ?? { data: { user: null } };
+        if (!cancelled) setUserId(data.user?.id ?? null);
+      } catch {
+        if (!cancelled) setUserId(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemoMode]);
   // One idempotency key per unsent draft, per conversation: a retry of
   // the same draft re-uses the key, so the server can never send twice.
   const draftKeys = React.useRef<Record<string, string>>({});
@@ -197,11 +271,32 @@ export default function InboxPage() {
     setThreadLoading(true);
     setThreadError(null);
     setSendError(null);
+    setThreadShown(THREAD_WINDOW);
+    setDraftStatus(null);
+    draftRestoredRef.current.delete(id);
     try {
       const res = await fetch(`/api/inbox/conversations/${id}`);
       const data = (await res.json()) as ThreadResponse & { error?: string };
       if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
-      setThread(data);
+      // WF-11: a thread longer than the route's 500-message page
+      // loads its NEWEST window instead (oldest-first paging means
+      // the first page holds the oldest messages, not the latest).
+      if ((data.total ?? data.messages.length) > data.messages.length) {
+        const total = data.total ?? data.messages.length;
+        const offset = Math.max(0, total - THREAD_WINDOW);
+        const tailRes = await fetch(
+          `/api/inbox/conversations/${id}?limit=${THREAD_WINDOW}&offset=${offset}`
+        );
+        const tail = (await tailRes.json()) as ThreadResponse & {
+          error?: string;
+        };
+        if (!tailRes.ok) throw new Error(tail.error ?? `Request failed (${tailRes.status})`);
+        setThread(tail);
+        setThreadOffset(offset);
+      } else {
+        setThread(data);
+        setThreadOffset(0);
+      }
       setSubject(deriveReplySubject(data.conversation));
       setReplyText("");
       setVoiceNote(null);
@@ -221,6 +316,54 @@ export default function InboxPage() {
     }
   }, []);
 
+  // WF-12: restore the saved draft for the open conversation. Runs
+  // after openConversation clears the composer, so the stored draft
+  // is what the user sees — never an empty composer over a draft.
+  React.useEffect(() => {
+    if (!selectedId || !workspaceId || !userId) return;
+    if (draftRestoredRef.current.has(selectedId)) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const draft = await inboxRepo.getDraft(workspaceId, selectedId, userId);
+        if (cancelled) return;
+        draftRestoredRef.current.add(selectedId);
+        if (draft) {
+          setReplyText(draft);
+          setDraftStatus("Draft restored");
+        }
+      } catch {
+        // Drafts are a convenience — a failed restore must not block
+        // the conversation. Mark restored so we do not retry in a loop.
+        draftRestoredRef.current.add(selectedId);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, workspaceId, userId, inboxRepo]);
+
+  // WF-12: autosave the composer draft, debounced. Skipped until the
+  // stored draft has been restored for this conversation.
+  React.useEffect(() => {
+    if (!selectedId || !workspaceId || !userId) return;
+    if (!draftRestoredRef.current.has(selectedId)) return;
+    const t = setTimeout(async () => {
+      try {
+        if (replyText.trim()) {
+          await inboxRepo.saveDraft(workspaceId, selectedId, userId, replyText);
+          setDraftStatus("Draft saved");
+        } else {
+          await inboxRepo.deleteDraft(workspaceId, selectedId, userId);
+          setDraftStatus(null);
+        }
+      } catch {
+        setDraftStatus("Draft could not be saved");
+      }
+    }, 600);
+    return () => clearTimeout(t);
+  }, [replyText, selectedId, workspaceId, userId, inboxRepo]);
+
   // Auto-open on first load: a ?conversation= deep link (reply
   // notifications, Stage D) wins; otherwise the most recent thread
   // (desktop flow).
@@ -236,6 +379,45 @@ export default function InboxPage() {
   React.useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ block: "end" });
   }, [thread?.messages.length]);
+
+  // WF-11: load older messages — server-side while older pages
+  // exist (threadOffset > 0), then locally over the loaded page.
+  const loadOlderMessages = React.useCallback(async () => {
+    if (!thread || !selectedId) return;
+    if (threadOffset <= 0) {
+      setThreadShown((n) => n + THREAD_WINDOW);
+      return;
+    }
+    setThreadLoadingOlder(true);
+    try {
+      const offset = Math.max(0, threadOffset - THREAD_WINDOW);
+      const res = await fetch(
+        `/api/inbox/conversations/${selectedId}?limit=${THREAD_WINDOW}&offset=${offset}`
+      );
+      const data = (await res.json()) as ThreadResponse & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+      setThread((prev) => {
+        if (!prev) return prev;
+        const seen = new Set(prev.messages.map((m) => m.id));
+        return {
+          ...prev,
+          messages: [
+            ...data.messages.filter((m) => !seen.has(m.id)),
+            ...prev.messages,
+          ],
+          total: data.total ?? prev.total,
+        };
+      });
+      setThreadOffset(offset);
+      setThreadShown((n) => n + THREAD_WINDOW);
+    } catch (err) {
+      setThreadError(
+        err instanceof Error ? err.message : "Failed to load older messages."
+      );
+    } finally {
+      setThreadLoadingOlder(false);
+    }
+  }, [thread, selectedId, threadOffset]);
 
   const upsertMessage = React.useCallback((message: InboxMessage) => {
     setThread((prev) => {
@@ -450,6 +632,9 @@ export default function InboxPage() {
       setScheduled((prev) =>
         [...prev, row].sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at))
       );
+      // WF-12: the text is now a scheduled reply, not a draft.
+      await inboxRepo.deleteDraft(workspaceId, selectedId, userId ?? "").catch(() => undefined);
+      setDraftStatus(null);
       setReplyText("");
       setScheduleAt("");
       setScheduleNote({
@@ -519,6 +704,11 @@ export default function InboxPage() {
       if (result?.data.message) upsertMessage(result.data.message);
       if (result?.res.ok) {
         delete draftKeys.current[selectedId];
+        // WF-12: sent — the draft is gone.
+        if (workspaceId) {
+          await inboxRepo.deleteDraft(workspaceId, selectedId, userId ?? "").catch(() => undefined);
+        }
+        setDraftStatus(null);
         setReplyText("");
         setVoiceNote(null);
       } else {
@@ -766,7 +956,10 @@ export default function InboxPage() {
                             {c.contact_name}
                           </span>
                         </div>
-                        <span className="text-11 text-black-400 shrink-0">
+                        <span
+                          className="text-11 text-black-400 shrink-0"
+                          title={formatDateTimeTz(c.last_message_at)}
+                        >
                           {formatDate(c.last_message_at, "short")}
                         </span>
                       </div>
@@ -881,9 +1074,40 @@ export default function InboxPage() {
                 </Badge>
               </div>
 
-              {/* Message History */}
+              {/* Message History — newest window first (WF-11), with
+                  "Showing X of Y" and a load-older control. */}
               <div className="flex-1 overflow-y-auto p-5 space-y-4">
-                {thread.messages.map((msg) => {
+                {(() => {
+                  const total = thread.total ?? thread.messages.length;
+                  const shown = Math.min(threadShown, thread.messages.length);
+                  if (total === 0) return null;
+                  if (shown >= total) {
+                    return (
+                      <p className="text-12 text-black-400">
+                        Showing all {total} message{total === 1 ? "" : "s"}
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="flex items-center justify-between gap-3 text-12 text-black-400">
+                      <span>
+                        Showing {shown} of {total} messages
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void loadOlderMessages()}
+                        disabled={threadLoadingOlder}
+                        className="rounded-lg bg-black-800 px-3 py-1.5 text-12 font-medium text-white hover:bg-black-700 disabled:opacity-50"
+                        data-testid="load-older-messages"
+                      >
+                        {threadLoadingOlder
+                          ? "Loading…"
+                          : `Load older messages (${total - shown} more)`}
+                      </button>
+                    </div>
+                  );
+                })()}
+                {thread.messages.slice(-threadShown).map((msg) => {
                   const isOutbound = msg.direction === "outbound";
                   const isFailed = msg.status === "failed" || msg.status === "suppressed";
                   return (
@@ -896,7 +1120,12 @@ export default function InboxPage() {
                           {isOutbound ? "You" : activeConversation.contact_name}
                         </span>
                         <span>&bull;</span>
-                        <span>{formatDate(msg.sent_at, "short")}</span>
+                        <span title={formatDateTimeTz(msg.sent_at)}>
+                          {formatDate(msg.sent_at, "short")}
+                          {formatTimeShort(msg.sent_at)
+                            ? ` · ${formatTimeShort(msg.sent_at)}`
+                            : ""}
+                        </span>
                         {msg.is_demo && (
                           <span className="demo-badge text-9 py-0 px-1">Demo Mode</span>
                         )}
@@ -997,9 +1226,15 @@ export default function InboxPage() {
                             className="flex items-start justify-between gap-3 rounded-lg border border-black-700 bg-black-800/60 px-3 py-2"
                           >
                             <div className="min-w-0">
-                              <p className="text-12 font-medium text-white">
+                              <p
+                                className="text-12 font-medium text-white"
+                                title={`Scheduled for ${formatDateTimeTz(row.scheduled_at)}`}
+                              >
                                 {contact} ·{" "}
                                 {formatDate(row.scheduled_at, "short")}
+                                {formatTimeShort(row.scheduled_at)
+                                  ? ` · ${formatTimeShort(row.scheduled_at)}`
+                                  : ""}
                               </p>
                               <p className="text-12 text-black-300 line-clamp-1">
                                 {row.body}
@@ -1068,6 +1303,12 @@ export default function InboxPage() {
                     </div>
                     {/* Co-pilot: AI draft + snippet picker (drafts are for review — never auto-sent) */}
                     <div className="relative flex flex-wrap items-center gap-2">
+                      {/* WF-12: autosave status for the persisted composer draft. */}
+                      {draftStatus && (
+                        <span className="text-11 text-black-400" data-testid="draft-status">
+                          {draftStatus}
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={handleDraftReply}

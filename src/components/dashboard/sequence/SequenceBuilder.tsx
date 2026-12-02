@@ -46,6 +46,20 @@ export interface SequenceBuilderProps {
   showEntryModal?: boolean;
 }
 
+/**
+ * WF-06: counts steps the way the executor sees them. Root steps run;
+ * branch steps inside a condition are stored but NEVER run (no
+ * acceptance signal exists), so they are counted separately and never
+ * folded into the "will run" number.
+ */
+export function countRunnableSteps(steps: SequenceStepDraft[]): number {
+  return steps.length;
+}
+
+export function countBranchSteps(steps: SequenceStepDraft[]): number {
+  return countSteps(steps) - steps.length;
+}
+
 export function SequenceBuilder({
   steps,
   onStepsChange,
@@ -63,6 +77,25 @@ export function SequenceBuilder({
     React.useState<SequenceStepDraft[] | null>(null);
 
   const selectedStep = selectedPath ? getStepAt(steps, selectedPath) : null;
+
+  // WF-21: warn before losing unsaved edits. The baseline is the
+  // steps the builder mounted with; any change after that is dirty
+  // until the host saves (the host owns persistence, so a save does
+  // not clear this flag — the guard only fires while THIS editor
+  // holds changes the page has not been reloaded from).
+  const baselineRef = React.useRef<string | null>(null);
+  if (baselineRef.current === null) {
+    baselineRef.current = JSON.stringify(steps);
+  }
+  const isDirty = JSON.stringify(steps) !== baselineRef.current;
+  React.useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isDirty]);
 
   // The entry modal greets an empty sequence once per mount.
   const entryOpen =
@@ -113,8 +146,26 @@ export function SequenceBuilder({
           <p className="text-13 text-black-300 mt-1">
             {steps.length === 0
               ? "No steps yet — start from a template or build your own flow."
-              : `${countSteps(steps)} step${countSteps(steps) === 1 ? "" : "s"} including branches. Click a step to edit it; use + to insert between steps.`}
+              : `${countRunnableSteps(steps)} step${countRunnableSteps(steps) === 1 ? "" : "s"} will run. Click a step to edit it; use + to insert between steps, or ↑ ↓ to reorder.`}
           </p>
+          {countBranchSteps(steps) > 0 && (
+            <p
+              className="mt-1 rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-12 leading-relaxed text-amber-200/90"
+              data-testid="branch-steps-warning"
+            >
+              {countBranchSteps(steps)} branch step
+              {countBranchSteps(steps) === 1 ? " is" : "s are"} stored but
+              never run — condition branches are not evaluated (no
+              acceptance signal exists), so only the {countRunnableSteps(steps)}{" "}
+              step{countRunnableSteps(steps) === 1 ? "" : "s"} above will
+              execute.
+            </p>
+          )}
+          {isDirty && (
+            <p className="mt-1 text-12 text-black-400">
+              Unsaved changes — leaving this page will lose them.
+            </p>
+          )}
         </div>
         <button
           type="button"

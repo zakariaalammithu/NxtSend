@@ -42,8 +42,12 @@ import {
   delayParts,
   delayFromParts,
   getBranches,
+  getListAt,
+  getStepAt,
   insertStepAt,
   joinStepPath,
+  removeStepAt,
+  splitStepPath,
   stepLabel,
   updateStepAt,
   type SequenceStepDraft,
@@ -189,21 +193,70 @@ function StepTypePicker({
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} aria-hidden="true" />
       <div className="absolute left-1/2 top-full z-40 mt-1 w-60 -translate-x-1/2 rounded-xl border border-black-600 bg-black-800 p-1.5 shadow-2xl">
-        {PICKER_STEP_TYPES.map((type) => (
-          <button
-            key={type}
-            type="button"
-            onClick={() => onPick(type)}
-            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-13 text-black-100 hover:bg-black-700 transition-colors"
-          >
-            <StepTypeIcon type={type} className="h-4 w-4 shrink-0" />
-            <span>{STEP_TYPE_META[type].label}</span>
-            <ChevronRight className="ml-auto h-3.5 w-3.5 text-black-500" />
-          </button>
-        ))}
+        {PICKER_STEP_TYPES.map((type) => {
+          // WF-15: the "If connected" condition can never be true —
+          // no acceptance event source exists anywhere in the product
+          // — so it is disabled, not offered as a working step. Branch
+          // steps on existing conditions stay editable (and labelled
+          // as stored-but-never-run); new conditions cannot be added
+          // until an acceptance source exists.
+          const disabled = type === "condition";
+          return (
+            <button
+              key={type}
+              type="button"
+              disabled={disabled}
+              onClick={() => onPick(type)}
+              title={
+                disabled
+                  ? "Disabled: condition branches are never evaluated — no acceptance signal exists yet"
+                  : undefined
+              }
+              className={cn(
+                "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-13 transition-colors",
+                disabled
+                  ? "cursor-not-allowed text-black-500"
+                  : "text-black-100 hover:bg-black-700"
+              )}
+            >
+              <StepTypeIcon type={type} className="h-4 w-4 shrink-0" />
+              <span>
+                {STEP_TYPE_META[type].label}
+                {disabled && (
+                  <span className="block text-11 text-black-500">
+                    Disabled — branches never run (no acceptance signal)
+                  </span>
+                )}
+              </span>
+              <ChevronRight className="ml-auto h-3.5 w-3.5 text-black-500" />
+            </button>
+          );
+        })}
       </div>
     </>
   );
+}
+
+/**
+ * WF-21: moves the step at `stepPath` one place up or down WITHIN its
+ * own list (root list or a Yes/No branch list). Pure — unit-tested.
+ * Out-of-range moves are no-ops. Branch membership is preserved:
+ * a step never crosses into or out of a branch by moving.
+ */
+export function moveStepAt(
+  steps: SequenceStepDraft[],
+  stepPath: string,
+  direction: "up" | "down"
+): { steps: SequenceStepDraft[]; newPath: string } {
+  const { listPath, index } = splitStepPath(stepPath);
+  const list = getListAt(steps, listPath);
+  const target = direction === "up" ? index - 1 : index + 1;
+  if (target < 0 || target >= list.length) return { steps, newPath: stepPath };
+  const step = getStepAt(steps, stepPath);
+  if (!step) return { steps, newPath: stepPath };
+  const removed = removeStepAt(steps, stepPath);
+  const moved = insertStepAt(removed, listPath, target, step);
+  return { steps: moved, newPath: joinStepPath(listPath, target) };
 }
 
 // ── Canvas ──────────────────────────────────────────────────────────────────
@@ -294,6 +347,40 @@ export function SequenceCanvas({
           }
         />
         {renderConnector(`c-${stepPath}`)}
+        {editable && (
+          <div className="mb-1 flex items-center justify-end gap-1">
+            <button
+              type="button"
+              data-testid="move-step-up"
+              aria-label="Move step up"
+              title="Move step up"
+              onClick={(e) => {
+                e.stopPropagation();
+                const { steps: moved, newPath } = moveStepAt(steps, stepPath, "up");
+                onStepsChange?.(moved);
+                onSelectStep?.(newPath);
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded-md border border-black-600 text-black-300 hover:text-white hover:border-purple-500/50 disabled:opacity-30"
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              data-testid="move-step-down"
+              aria-label="Move step down"
+              title="Move step down"
+              onClick={(e) => {
+                e.stopPropagation();
+                const { steps: moved, newPath } = moveStepAt(steps, stepPath, "down");
+                onStepsChange?.(moved);
+                onSelectStep?.(newPath);
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded-md border border-black-600 text-black-300 hover:text-white hover:border-purple-500/50 disabled:opacity-30"
+            >
+              ↓
+            </button>
+          </div>
+        )}
         <button
           type="button"
           data-testid="canvas-node"
@@ -331,7 +418,8 @@ export function SequenceCanvas({
           )}
           {step.step_type === "condition" && (
             <p className="mt-2 text-11 text-amber-300/90">
-              Branches on whether the prospect has connected
+              Branches on whether the prospect has connected — branch
+              steps are stored but never run (no acceptance signal).
             </p>
           )}
         </button>

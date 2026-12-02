@@ -48,7 +48,7 @@ export interface WorkspaceMember {
 
 export type CampaignType = "linkedin" | "email" | "mixed";
 
-export type CampaignStatus = "draft" | "active" | "paused" | "archived";
+export type CampaignStatus = "draft" | "active" | "paused" | "archived" | "scheduled";
 
 /**
  * Where a campaign's audience came from (wizard Step 2). CSV sources

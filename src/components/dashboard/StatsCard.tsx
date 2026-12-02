@@ -1,4 +1,5 @@
 import * as React from "react";
+import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { ArrowUp, ArrowDown, LucideIcon } from "lucide-react";
 
@@ -11,6 +12,13 @@ export interface StatsCardProps {
   sublabel?: string;
   isDemo?: boolean;
   className?: string;
+  /**
+   * UI-18: optional link to the filtered list / analytics view this
+   * number comes from. When absent the card is NOT clickable and
+   * carries no hover affordance — a card must never look clickable
+   * when it goes nowhere.
+   */
+  href?: string;
 }
 
 export const StatsCard: React.FC<StatsCardProps> = ({
@@ -22,14 +30,17 @@ export const StatsCard: React.FC<StatsCardProps> = ({
   sublabel,
   isDemo = true,
   className,
+  href,
 }) => {
-  return (
-    <div
-      className={cn(
-        "glass-card-hover relative overflow-hidden p-5 flex flex-col justify-between transition-all duration-300",
-        className
-      )}
-    >
+  // UI-18: hover affordance only when the card actually links somewhere.
+  const cardClass = cn(
+    href
+      ? "glass-card-hover cursor-pointer relative overflow-hidden p-5 flex flex-col justify-between transition-all duration-300"
+      : "glass-card relative overflow-hidden p-5 flex flex-col justify-between transition-all duration-300",
+    className
+  );
+  const body = (
+    <>
       {/* Top row: Label & Icon */}
       <div className="flex items-center justify-between gap-2">
         <span className="text-13 font-medium text-black-300 truncate">{label}</span>
@@ -76,8 +87,17 @@ export const StatsCard: React.FC<StatsCardProps> = ({
 
       {/* Subtle purple glow in corner */}
       <div className="pointer-events-none absolute -right-6 -bottom-6 h-20 w-20 rounded-full bg-purple-600/5 blur-xl" />
-    </div>
+    </>
   );
+  if (href) {
+    return (
+      <Link href={href} className={cardClass} aria-label={`${label}: ${value} — view details`}>
+        {body}
+      </Link>
+    );
+  }
+  return <div className={cardClass}>{body}</div>;
 };
+
 
 export default StatsCard;

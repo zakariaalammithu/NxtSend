@@ -296,6 +296,63 @@ export function leadIdentityKey(lead: {
   return null;
 }
 
+/**
+ * PERF-03 / WF-10-adjacent: CSV imports are written in bounded
+ * batches (100–500 rows) instead of one giant insert, so a 5,000-row
+ * file cannot blow a request/statement limit or leave a half-written
+ * import with no record of which rows landed.
+ */
+export const CSV_IMPORT_CHUNK_SIZE = 250;
+
+export function chunkArray<T>(items: readonly T[], size: number): T[][] {
+  const safeSize = Math.min(500, Math.max(1, Math.floor(size) || 1));
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += safeSize) {
+    out.push(items.slice(i, i + safeSize));
+  }
+  return out;
+}
+
+export interface CsvChunkResult {
+  chunkIndex: number;
+  attempted: number;
+  created: number;
+  /** Null when the batch succeeded; the failure otherwise. */
+  error: string | null;
+}
+
+/**
+ * Writes validated leads in `CSV_IMPORT_CHUNK_SIZE` batches through
+ * `importFn`. A failed batch is recorded (with its error) and the
+ * import CONTINUES with the next batch — one bad batch never discards
+ * the rest of the file, and the caller can report exactly which
+ * batches failed instead of claiming the whole file imported.
+ */
+export async function importLeadsChunked<T>(
+  importFn: (chunk: NewLeadInput[]) => Promise<T[]>,
+  leads: NewLeadInput[],
+  chunkSize: number = CSV_IMPORT_CHUNK_SIZE
+): Promise<{ created: T[]; chunks: CsvChunkResult[] }> {
+  const chunks = chunkArray(leads, chunkSize);
+  const created: T[] = [];
+  const results: CsvChunkResult[] = [];
+  for (let i = 0; i < chunks.length; i++) {
+    try {
+      const made = await importFn(chunks[i]);
+      created.push(...made);
+      results.push({ chunkIndex: i, attempted: chunks[i].length, created: made.length, error: null });
+    } catch (err) {
+      results.push({
+        chunkIndex: i,
+        attempted: chunks[i].length,
+        created: 0,
+        error: err instanceof Error ? err.message : "Batch import failed.",
+      });
+    }
+  }
+  return { created, chunks: results };
+}
+
 export interface CsvImportResult {
   leads: NewLeadInput[];
   errors: ImportRowError[];

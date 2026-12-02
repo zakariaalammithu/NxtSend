@@ -58,7 +58,7 @@ export async function enqueueFollowUpScan(
 /**
  * Daily webhook-retry jobs (Zapier + n8n).
  *
- * The 06:00 cron (POST /api/jobs/run) is the retry tick for both
+ * The 09:00 cron (POST /api/jobs/run) is the retry tick for both
  * platforms' outboxes — but until now nothing ever enqueued the
  * `zapier_webhook_retry` job rows (the handler existed, the
  * enqueue did not), so failed deliveries were only retried if a

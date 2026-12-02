@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Plus, Upload, Download, Trash2, Search, Linkedin, Target, Check, AlertTriangle, Tags, Copy, ChevronLeft, ChevronRight, X, CalendarCheck } from "lucide-react";
+import { Plus, Upload, Download, Trash2, Search, Linkedin, Target, Check, AlertTriangle, Tags, Copy, ChevronLeft, ChevronRight, X, CalendarCheck, Pencil } from "lucide-react";
 import { DemoBanner, Badge, Modal } from "@/components/ui";
 import { CsvImport } from "@/components/dashboard/CsvImport";
 import { formatDate } from "@/lib/utils";
@@ -16,7 +16,13 @@ import {
   type DuplicateGroup,
 } from "@/lib/data/duplicates";
 import { leadsToCsv } from "@/lib/data/csv";
-import { meetingBookedAt, meetingBookedPatch } from "@/lib/data/leads";
+import {
+  meetingBookedAt,
+  meetingBookedPatch,
+  sortLeads,
+  type LeadSortKey,
+  type TagOperationResult,
+} from "@/lib/data/leads";
 import type { Campaign, Lead } from "@/types";
 
 export default function LeadsPage() {
@@ -33,7 +39,22 @@ export default function LeadsPage() {
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
-  const [companyFilter] = React.useState<string>("all");
+  const [companyFilter, setCompanyFilter] = React.useState<string>("all");
+  // WF-18: sorting controls (same keys as the repository's server-side
+  // sort — the page sorts the loaded list with the shared helper).
+  const [sortBy, setSortBy] = React.useState<LeadSortKey>("created_at");
+  const [sortDir, setSortDir] = React.useState<"asc" | "desc">("desc");
+  // WF-18: lead detail/edit drawer, persisted through updateLead.
+  const [editingLead, setEditingLead] = React.useState<Lead | null>(null);
+  const [editFirstName, setEditFirstName] = React.useState("");
+  const [editLastName, setEditLastName] = React.useState("");
+  const [editEmail, setEditEmail] = React.useState("");
+  const [editCompany, setEditCompany] = React.useState("");
+  const [editJobTitle, setEditJobTitle] = React.useState("");
+  const [editLinkedin, setEditLinkedin] = React.useState("");
+  const [editStatus, setEditStatus] = React.useState<string>("new");
+  const [editTags, setEditTags] = React.useState("");
+  const [isEditSaving, setIsEditSaving] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
   const [actionNotice, setActionNotice] = React.useState<string | null>(null);
 
@@ -123,8 +144,18 @@ export default function LeadsPage() {
     [leads]
   );
 
-  // Filtered Leads
-  const filteredLeads = leads.filter((lead) => {
+  // UI-30: distinct companies for the wired company filter.
+  const companies = React.useMemo(
+    () =>
+      Array.from(
+        new Set(leads.map((l) => (l.company ?? "").trim()).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b)),
+    [leads]
+  );
+
+  // Filtered + sorted Leads (WF-18).
+  const filteredLeads = sortLeads(
+    leads.filter((lead) => {
     const fullName = `${lead.first_name || ""} ${lead.last_name || ""}`.toLowerCase();
     const matchesSearch =
       fullName.includes(searchQuery.toLowerCase()) ||
@@ -138,7 +169,10 @@ export default function LeadsPage() {
     const matchesTag = tagFilter === "all" || (lead.tags ?? []).includes(tagFilter);
 
     return matchesSearch && matchesStatus && matchesCompany && matchesTag;
-  });
+    }),
+    sortBy,
+    sortDir
+  );
 
   // Pagination over the filtered set.
   const pageCount = Math.max(1, Math.ceil(filteredLeads.length / pageSize));
@@ -150,7 +184,7 @@ export default function LeadsPage() {
 
   React.useEffect(() => {
     setPage(1);
-  }, [searchQuery, statusFilter, tagFilter, pageSize]);
+  }, [searchQuery, statusFilter, tagFilter, companyFilter, sortBy, sortDir, pageSize]);
 
   // Select all toggle
   const allSelected =
@@ -262,14 +296,23 @@ export default function LeadsPage() {
   // Lists & tags management — tags are the list model; every operation
   // goes through the repository and the list is re-read afterwards.
   // ---------------------------------------------------------------------------
-  const runTagOp = async (op: () => Promise<number>, done: string) => {
+  const runTagOp = async (op: () => Promise<TagOperationResult>, done: string) => {
     if (!workspaceId) return;
     setActionError(null);
     setActionNotice(null);
     try {
-      const changed = await op();
+      const result = await op();
       await loadData();
-      setActionNotice(`${done} (${changed} lead${changed === 1 ? "" : "s"} updated).`);
+      setActionNotice(
+        `${done} (${result.applied} lead${result.applied === 1 ? "" : "s"} updated` +
+          (result.failed > 0 ? `, ${result.failed} failed` : "") +
+          ")."
+      );
+      if (result.failed > 0) {
+        setActionError(
+          `${result.failed} lead(s) could not be updated — see the notice above. The rest were updated.`
+        );
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "The tag operation failed.");
     }
@@ -311,6 +354,51 @@ export default function LeadsPage() {
       mode === "apply" ? `Tagged selected leads as "${tag}"` : `Removed "${tag}" from selected leads`
     );
     if (mode === "apply") setBulkTagName("");
+  };
+
+  // WF-18: open the detail/edit drawer for one lead.
+  const openEditDrawer = (lead: Lead) => {
+    setEditingLead(lead);
+    setEditFirstName(lead.first_name ?? "");
+    setEditLastName(lead.last_name ?? "");
+    setEditEmail(lead.email ?? "");
+    setEditCompany(lead.company ?? "");
+    setEditJobTitle(lead.job_title ?? "");
+    setEditLinkedin(lead.linkedin_url ?? "");
+    setEditStatus(lead.status ?? "new");
+    setEditTags((lead.tags ?? []).join(", "));
+    setActionError(null);
+  };
+
+  const handleEditSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLead) return;
+    setIsEditSaving(true);
+    setActionError(null);
+    try {
+      const updated = await leadsRepo.updateLead(editingLead.id, {
+        first_name: editFirstName.trim() || undefined,
+        last_name: editLastName.trim() || undefined,
+        email: editEmail.trim() || undefined,
+        company: editCompany.trim() || undefined,
+        job_title: editJobTitle.trim() || undefined,
+        linkedin_url: editLinkedin.trim() || undefined,
+        status: editStatus as Lead["status"],
+        tags: editTags
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean),
+      });
+      setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
+      setEditingLead(null);
+      setActionNotice(`Updated ${updated.first_name ?? ""} ${updated.last_name ?? ""}`.trim() + ".");
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to save the lead."
+      );
+    } finally {
+      setIsEditSaving(false);
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -482,6 +570,51 @@ export default function LeadsPage() {
                 </option>
               ))}
             </select>
+          </div>
+
+          {/* Company Filter (UI-30: was dead state, now wired) */}
+          <div className="flex items-center gap-2 flex-1 md:flex-initial">
+            <span className="text-12 text-black-400 font-medium">Company:</span>
+            <select
+              value={companyFilter}
+              onChange={(e) => setCompanyFilter(e.target.value)}
+              className="rounded-xl border border-black-600 bg-black-800 px-3 py-2 text-13 text-white focus:outline-none focus:border-purple-500"
+              aria-label="Filter by company"
+            >
+              <option value="all">All companies</option>
+              {companies.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Sort (WF-18) */}
+          <div className="flex items-center gap-2 flex-1 md:flex-initial">
+            <span className="text-12 text-black-400 font-medium">Sort:</span>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as LeadSortKey)}
+              className="rounded-xl border border-black-600 bg-black-800 px-3 py-2 text-13 text-white focus:outline-none focus:border-purple-500"
+              aria-label="Sort leads by"
+            >
+              <option value="created_at">Newest first</option>
+              <option value="first_name">First name</option>
+              <option value="last_name">Last name</option>
+              <option value="company">Company</option>
+              <option value="email">Email</option>
+              <option value="status">Status</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+              className="rounded-xl border border-black-600 bg-black-800 px-3 py-2 text-13 text-white hover:bg-black-700"
+              aria-label={sortDir === "asc" ? "Sort ascending — switch to descending" : "Sort descending — switch to ascending"}
+              title={sortDir === "asc" ? "Ascending — click for descending" : "Descending — click for ascending"}
+            >
+              {sortDir === "asc" ? "↑ A–Z" : "↓ Z–A"}
+            </button>
           </div>
 
           {/* Page size */}
@@ -925,6 +1058,16 @@ export default function LeadsPage() {
 
                         <button
                           type="button"
+                          onClick={() => openEditDrawer(lead)}
+                          className="h-7 w-7 flex items-center justify-center rounded-lg text-black-300 hover:bg-black-700 hover:text-white"
+                          title="View / edit lead"
+                          data-testid={`edit-lead-${lead.id}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => {
                             setEnrollTargetLeadId(lead.id);
                             setIsEnrollModalOpen(true);
@@ -1118,6 +1261,126 @@ export default function LeadsPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* LEAD DETAIL / EDIT DRAWER (WF-18) — reuses updateLead; edits
+          persist across reload through the repository. */}
+      <Modal
+        isOpen={editingLead !== null}
+        onClose={() => setEditingLead(null)}
+        title={editingLead ? `Lead: ${editingLead.first_name ?? ""} ${editingLead.last_name ?? ""}`.trim() : "Lead"}
+      >
+        {editingLead && (
+          <form onSubmit={handleEditSave} className="space-y-4" data-testid="lead-edit-drawer">
+            <p className="text-12 text-black-400">
+              Added {formatDate(editingLead.created_at, "short")}
+              {editingLead.updated_at
+                ? ` · updated ${formatDate(editingLead.updated_at, "short")}`
+                : ""}
+              {" · "}status: {editingLead.status}
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-12 text-black-300 mb-1">First Name</label>
+                <input
+                  type="text"
+                  value={editFirstName}
+                  onChange={(e) => setEditFirstName(e.target.value)}
+                  className="input-field py-2 text-13"
+                />
+              </div>
+              <div>
+                <label className="block text-12 text-black-300 mb-1">Last Name</label>
+                <input
+                  type="text"
+                  value={editLastName}
+                  onChange={(e) => setEditLastName(e.target.value)}
+                  className="input-field py-2 text-13"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-12 text-black-300 mb-1">Work Email</label>
+              <input
+                type="email"
+                value={editEmail}
+                onChange={(e) => setEditEmail(e.target.value)}
+                className="input-field py-2 text-13"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-12 text-black-300 mb-1">Company</label>
+                <input
+                  type="text"
+                  value={editCompany}
+                  onChange={(e) => setEditCompany(e.target.value)}
+                  className="input-field py-2 text-13"
+                />
+              </div>
+              <div>
+                <label className="block text-12 text-black-300 mb-1">Job Title</label>
+                <input
+                  type="text"
+                  value={editJobTitle}
+                  onChange={(e) => setEditJobTitle(e.target.value)}
+                  className="input-field py-2 text-13"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-12 text-black-300 mb-1">LinkedIn Profile URL</label>
+              <input
+                type="url"
+                value={editLinkedin}
+                onChange={(e) => setEditLinkedin(e.target.value)}
+                className="input-field py-2 text-13"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-12 text-black-300 mb-1">Status</label>
+                <select
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value)}
+                  className="w-full rounded-xl border border-black-600 bg-black-800 px-3 py-2 text-13 text-white focus:outline-none focus:border-purple-500"
+                >
+                  <option value="new">New</option>
+                  <option value="contacted">Contacted</option>
+                  <option value="replied">Replied</option>
+                  <option value="converted">Converted</option>
+                  <option value="unresponsive">Unresponsive</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-12 text-black-300 mb-1">Tags (comma-separated)</label>
+                <input
+                  type="text"
+                  value={editTags}
+                  onChange={(e) => setEditTags(e.target.value)}
+                  className="input-field py-2 text-13"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-3 pt-3 border-t border-black-700">
+              <button
+                type="button"
+                onClick={() => setEditingLead(null)}
+                className="rounded-xl bg-black-800 hover:bg-black-700 px-4 py-2 text-13 font-medium text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isEditSaving}
+                className="rounded-xl bg-purple-600 hover:bg-purple-500 px-5 py-2 text-13 font-semibold text-white shadow-glow-purple disabled:opacity-40"
+                data-testid="lead-edit-save"
+              >
+                {isEditSaving ? "Saving…" : "Save changes"}
+              </button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       {/* ENROLL MODAL */}

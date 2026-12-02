@@ -20,13 +20,14 @@ describe("DemoLeadsRepository tag operations (CRM lists)", () => {
     expect(tags.length).toBeGreaterThan(0);
     const original = tags[0];
     const changed = await repo.renameTag(DEMO_WORKSPACE_ID, original, "Renamed List");
-    expect(changed).toBeGreaterThan(0);
+    expect(changed.applied).toBeGreaterThan(0);
+    expect(changed.failed).toBe(0);
 
     const leads = await repo.listLeads(DEMO_WORKSPACE_ID);
     expect(leads.some((l) => l.tags.includes(original))).toBe(false);
     expect(
       leads.filter((l) => l.tags.includes("Renamed List"))
-    ).toHaveLength(changed);
+    ).toHaveLength(changed.applied);
     await expect(repo.listTags(DEMO_WORKSPACE_ID)).resolves.toContain(
       "Renamed List"
     );
@@ -37,7 +38,8 @@ describe("DemoLeadsRepository tag operations (CRM lists)", () => {
     const before = await repo.listLeads(DEMO_WORKSPACE_ID);
     const tag = (await repo.listTags(DEMO_WORKSPACE_ID))[0];
     const changed = await repo.deleteTag(DEMO_WORKSPACE_ID, tag);
-    expect(changed).toBeGreaterThan(0);
+    expect(changed.applied).toBeGreaterThan(0);
+    expect(changed.failed).toBe(0);
     const after = await repo.listLeads(DEMO_WORKSPACE_ID);
     expect(after).toHaveLength(before.length);
     expect(after.some((l) => l.tags.includes(tag))).toBe(false);
@@ -48,19 +50,22 @@ describe("DemoLeadsRepository tag operations (CRM lists)", () => {
     const leads = await repo.listLeads(DEMO_WORKSPACE_ID);
     const [a, b] = leads;
     const applied = await repo.applyTag(DEMO_WORKSPACE_ID, [a.id, b.id], "VIP");
-    expect(applied).toBe(2);
+    expect(applied).toEqual({ applied: 2, failed: 0 });
     let now = await repo.listLeads(DEMO_WORKSPACE_ID);
     expect(now.filter((l) => l.tags.includes("VIP"))).toHaveLength(2);
 
     // Re-applying changes nothing (count = leads actually changed)
     // and never duplicates the tag.
-    expect(await repo.applyTag(DEMO_WORKSPACE_ID, [a.id], "VIP")).toBe(0);
+    expect(await repo.applyTag(DEMO_WORKSPACE_ID, [a.id], "VIP")).toEqual({
+      applied: 0,
+      failed: 0,
+    });
     now = await repo.listLeads(DEMO_WORKSPACE_ID);
     const leadA = now.find((l) => l.id === a.id)!;
     expect(leadA.tags.filter((t) => t === "VIP")).toHaveLength(1);
 
     const removed = await repo.removeTag(DEMO_WORKSPACE_ID, [a.id], "VIP");
-    expect(removed).toBe(1);
+    expect(removed).toEqual({ applied: 1, failed: 0 });
     now = await repo.listLeads(DEMO_WORKSPACE_ID);
     expect(now.find((l) => l.id === a.id)!.tags).not.toContain("VIP");
     expect(now.find((l) => l.id === b.id)!.tags).toContain("VIP");

@@ -113,11 +113,35 @@ export interface ExecutionOutcomeStats {
   failed: number;
 }
 
+export interface ReplyRateInputs {
+  /**
+   * WF-08: replies that may enter a reply RATE. Email replies always
+   * count. LinkedIn replies count ONLY when at least one LinkedIn
+   * step was actually sent (provider-confirmed); until LinkedIn sends
+   * exist, LinkedIn inbound replies are excluded from the rate (they
+   * still appear in `repliesTotal` and `linkedin.replied`).
+   */
+  replies: number;
+  /** Provider-confirmed email sends — the rate denominator. */
+  sentProviderConfirmed: number;
+  /** Simulated sends — reported separately, never in the denominator. */
+  sentSimulated: number;
+  /** True when LinkedIn replies were excluded from the rate. */
+  linkedinRepliesExcluded: boolean;
+}
+
 export interface CampaignStats {
   /** Campaign id, or null for a workspace-wide aggregate. */
   campaignId: string | null;
   /** Enrolled prospects (enrollment records). */
   prospects: number;
+  /**
+   * WF-08: distinct lead ids behind `prospects`, so an aggregate can
+   * count a lead enrolled in two campaigns ONCE instead of twice.
+   */
+  prospectLeadIds: string[];
+  /** WF-08: honest reply-rate inputs (see ReplyRateInputs). */
+  replyRate: ReplyRateInputs;
   enrollments: {
     total: number;
     /** status pending/active — sequence not finished. */
@@ -323,9 +347,18 @@ export function computeCampaignStats(
     }
   }
 
+  const linkedinSentAny = connectionRequestsSent + linkedinMessagesSent > 0;
   return {
     campaignId,
     prospects: enrollments.length,
+    prospectLeadIds: Array.from(new Set(enrollments.map((e) => e.lead_id))),
+    replyRate: {
+      replies:
+        emailReplied + (linkedinSentAny ? linkedinReplied : 0),
+      sentProviderConfirmed: emailSentProvider,
+      sentSimulated: emailSentSimulated,
+      linkedinRepliesExcluded: !linkedinSentAny && linkedinReplied > 0,
+    },
     enrollments: {
       total: enrollments.length,
       inProgress,
@@ -380,9 +413,25 @@ export function aggregateCampaignStats(
     return total;
   };
 
+  const distinctProspects = new Set<string>();
+  for (const s of all) {
+    for (const id of s.prospectLeadIds ?? []) distinctProspects.add(id);
+  }
+  // WF-08: distinct-lead counting. When every input carries its lead
+  // ids, the aggregate counts each lead once even if it is enrolled
+  // in several campaigns; otherwise (legacy callers) it falls back
+  // to the per-campaign sum.
+  const allHaveIds = all.length > 0 && all.every((s) => Array.isArray(s.prospectLeadIds));
   return {
     campaignId: null,
-    prospects: sum((s) => s.prospects),
+    prospects: allHaveIds ? distinctProspects.size : sum((s) => s.prospects),
+    prospectLeadIds: Array.from(distinctProspects),
+    replyRate: {
+      replies: sum((s) => s.replyRate.replies),
+      sentProviderConfirmed: sum((s) => s.replyRate.sentProviderConfirmed),
+      sentSimulated: sum((s) => s.replyRate.sentSimulated),
+      linkedinRepliesExcluded: all.some((s) => s.replyRate.linkedinRepliesExcluded),
+    },
     enrollments: {
       total: sum((s) => s.enrollments.total),
       inProgress: sum((s) => s.enrollments.inProgress),
@@ -584,6 +633,40 @@ async function loadEmailEventCounts(
 }
 
 /**
+ * WF-09: truncation disclosure. The loader caps the message read at
+ * 1000 and the execution read at 5000; when the workspace holds more
+ * than the cap, `truncated` is true and the UI must say so
+ * ("Showing first N of M") instead of silently reporting partial
+ * numbers as totals. Totals are null when they could not be read —
+ * unknown, never 0.
+ */
+export interface StatsTruncation {
+  messagesShown: number;
+  messagesTotal: number | null;
+  executionsShown: number;
+  executionsTotal: number | null;
+  truncated: boolean;
+}
+
+async function countWorkspaceRows(
+  table: string,
+  workspaceId: string
+): Promise<number | null> {
+  try {
+    const supabase = createClient();
+    if (!supabase) return null;
+    const { count, error } = await supabase
+      .from(table)
+      .select("id", { count: "exact", head: true })
+      .eq("workspace_id", workspaceId);
+    if (error) return null;
+    return count ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Loads stats for every given campaign plus the aggregate over exactly
  * those campaigns. Opened/clicked/bounced/complained come from the
  * Stage-D event read path (see loadEmailEventCounts); when it is
@@ -594,7 +677,11 @@ export async function loadCampaignStats(
   deps: CampaignStatsDeps,
   workspaceId: string,
   campaigns: Campaign[]
-): Promise<{ byCampaign: Map<string, CampaignStats>; aggregate: CampaignStats }> {
+): Promise<{
+  byCampaign: Map<string, CampaignStats>;
+  aggregate: CampaignStats;
+  truncation: StatsTruncation;
+}> {
   const [messages, executions, enrollmentLists, leads] = await Promise.all([
     listMessageHistory(deps.inboxRepo, workspaceId, 1000),
     loadExecutions(deps, workspaceId, campaigns),
@@ -627,8 +714,29 @@ export async function loadCampaignStats(
       })
     );
   }
+  // WF-09: disclose the caps. Demo mode reads everything it has, so
+  // the shown counts ARE the totals there; live mode counts the
+  // tables (a failed count reads as unknown, never as "not truncated").
+  const messagesTotal =
+    deps.mode === "demo"
+      ? messages.length
+      : await countWorkspaceRows("messages", workspaceId);
+  const executionsTotal =
+    deps.mode === "demo"
+      ? executions.length
+      : await countWorkspaceRows("campaign_step_executions", workspaceId);
+  const truncated =
+    (messagesTotal !== null && messagesTotal > messages.length) ||
+    (executionsTotal !== null && executionsTotal > executions.length);
   return {
     byCampaign,
     aggregate: aggregateCampaignStats(Array.from(byCampaign.values())),
+    truncation: {
+      messagesShown: messages.length,
+      messagesTotal,
+      executionsShown: executions.length,
+      executionsTotal,
+      truncated,
+    },
   };
 }

@@ -59,12 +59,18 @@ import {
   currentPhase,
   deriveStatus,
   effectiveCaps,
+  getLinkedInProviderState,
+  isLinkedInStepType,
   phaseDay,
 } from "@/lib/linkedin";
 import { getUserSettingsRepository } from "@/lib/data/user-settings";
 import { CsvImport } from "@/components/dashboard/CsvImport";
 import type { CsvImportResult } from "@/lib/data/csv";
 import { SequenceBuilder } from "@/components/dashboard/sequence/SequenceBuilder";
+import {
+  getCampaignScheduledStartAt,
+  validateCampaignLaunch,
+} from "@/lib/data/campaigns";
 import {
   campaignStepToDraft,
   collectCustomFieldNames,
@@ -178,6 +184,15 @@ export default function NewCampaignWizardPage() {
   // Step 3
   const [steps, setSteps] = React.useState<SequenceStepDraft[]>([]);
 
+  // WF-17: optional scheduled start (datetime-local value). Empty =
+  // launch now. WF-05: names of the workspace's other campaigns for
+  // the duplicate-name check.
+  const [scheduledStartAt, setScheduledStartAt] = React.useState("");
+  const [existingCampaigns, setExistingCampaigns] = React.useState<
+    Array<{ id: string; name: string }>
+  >([]);
+  const [launchErrors, setLaunchErrors] = React.useState<string[]>([]);
+
   // Chrome state
   const [isSaving, setIsSaving] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
@@ -255,6 +270,41 @@ export default function NewCampaignWizardPage() {
     ? selectedWarmupDay
     : null;
 
+  // LNK-03/LNK-09: whether this sequence has LinkedIn steps and
+  // whether any LinkedIn provider is connected. With LinkedIn steps
+  // and no provider, launching is refused server-side
+  // (`linkedin_provider_required`) — the banner below says so up
+  // front and the launch button is disabled with the reason.
+  const hasLinkedInSteps = steps.some((s) =>
+    isLinkedInStepType(s.step_type)
+  );
+  const linkedinProviderConnected = React.useMemo(
+    () => getLinkedInProviderState() === "connected",
+    []
+  );
+  const linkedinLaunchBlocked = hasLinkedInSteps && !linkedinProviderConnected;
+
+  // WF-05: launch validation, computed live from the wizard state
+  // and shown inline on step 4 (not just at click time). The
+  // LinkedIn-provider guard itself is server-side (LNK-03,
+  // `linkedin_provider_required`); its error is surfaced from the
+  // save failure below, and the missing-sender-account half is one
+  // of these errors.
+  const launchValidationErrors = React.useMemo(
+    () =>
+      validateCampaignLaunch({
+        name: campaignName,
+        steps,
+        sender_account_id: linkedinAccount || null,
+        email_account_id: emailAccount || null,
+        enrolledLeadCount: importedLeads.length,
+        existingNames: existingCampaigns
+          .filter((c) => c.id !== campaignId)
+          .map((c) => c.name),
+      }),
+    [campaignName, steps, linkedinAccount, emailAccount, importedLeads.length, existingCampaigns, campaignId]
+  );
+
   // -------------------------------------------------------------------------
   // Load: workspace, leads, connected accounts — and resume when
   // ?campaignId= points at an existing campaign (drafts from the
@@ -274,13 +324,17 @@ export default function NewCampaignWizardPage() {
           setIsLoading(false);
           return;
         }
-        const [leadRows, accountRows] = await Promise.all([
+        const [leadRows, accountRows, campaignRows] = await Promise.all([
           leadsRepo.listLeads(ws),
           accountsRepo.listAccounts(ws),
+          campaignsRepo.listCampaigns(ws),
         ]);
         if (cancelled) return;
         setWorkspaceLeads(leadRows);
         setAccounts(accountRows);
+        setExistingCampaigns(
+          campaignRows.map((c) => ({ id: c.id, name: c.name }))
+        );
         // Default the LinkedIn select to the first LinkedIn account
         // (demo mode: the seeded demo account).
         const firstLinkedin = accountRows.find(
@@ -310,6 +364,17 @@ export default function NewCampaignWizardPage() {
             setCampaignId(campaign.id);
             setCampaignStatus(campaign.status);
             setCampaignName(campaign.name);
+            // WF-17: resume a previously scheduled start.
+            const scheduled = getCampaignScheduledStartAt(campaign);
+            if (scheduled) {
+              const d = new Date(scheduled);
+              if (!Number.isNaN(d.getTime())) {
+                const pad = (n: number) => String(n).padStart(2, "0");
+                setScheduledStartAt(
+                  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+                );
+              }
+            }
             setCampaignDescription(campaign.description ?? "");
             // Restore the campaign's accounts — but only when they
             // still exist (a deleted account leaves a null/stale id,
@@ -469,6 +534,19 @@ export default function NewCampaignWizardPage() {
       throw new Error("Give your campaign a name first.");
     }
     const type = deriveType();
+    // WF-17: a future scheduled start keeps the campaign "scheduled"
+    // (not "active") until the activation job flips it live at the
+    // start time; empty means "launch now". Enrollments activate
+    // only when the campaign actually goes live.
+    const scheduledIso = scheduledStartAt.trim()
+      ? new Date(scheduledStartAt).toISOString()
+      : null;
+    const effectiveStatus: CampaignStatus =
+      target === "active" &&
+      scheduledIso &&
+      new Date(scheduledIso).getTime() > Date.now()
+        ? "scheduled"
+        : target;
     // draftToPayload carries each step's config — including a
     // condition step's Yes/No branch step-lists — through to storage.
     const stepsPayload = steps.map((s) => draftToPayload(s));
@@ -479,7 +557,7 @@ export default function NewCampaignWizardPage() {
       const created = await campaignsRepo.createCampaign(workspaceId, {
         name: campaignName.trim(),
         type,
-        status: target,
+        status: effectiveStatus,
         steps: stepsPayload,
         description: campaignDescription,
         audience_source: source,
@@ -487,10 +565,11 @@ export default function NewCampaignWizardPage() {
         warmup_day: selectedWarmupSnapshotDay,
         sender_account_id: linkedinAccount || null,
         email_account_id: emailAccount || null,
+        scheduled_start_at: scheduledIso,
       });
       id = created.id;
       setCampaignId(id);
-      setCampaignStatus(target);
+      setCampaignStatus(effectiveStatus);
     } else {
       await campaignsRepo.updateCampaign(id, {
         name: campaignName.trim(),
@@ -501,11 +580,12 @@ export default function NewCampaignWizardPage() {
         warmup_day: selectedWarmupSnapshotDay,
         sender_account_id: linkedinAccount || null,
         email_account_id: emailAccount || null,
+        scheduled_start_at: scheduledIso,
       });
       await campaignsRepo.replaceCampaignSteps(id, stepsPayload);
-      if (target === "active" && campaignStatus !== "active") {
-        await campaignsRepo.setCampaignStatus(workspaceId, id, "active");
-        setCampaignStatus("active");
+      if (target === "active" && campaignStatus !== effectiveStatus) {
+        await campaignsRepo.setCampaignStatus(workspaceId, id, effectiveStatus);
+        setCampaignStatus(effectiveStatus);
       }
     }
 
@@ -520,8 +600,10 @@ export default function NewCampaignWizardPage() {
 
     // Launching activates the enrollments too (the executor picks up
     // active campaigns; enrollment rows flip pending → active here,
-    // exactly as a first executor run would leave them).
-    if (target === "active") {
+    // exactly as a first executor run would leave them). A scheduled
+    // campaign leaves them pending until the activation job flips
+    // the campaign live.
+    if (effectiveStatus === "active") {
       const enrollments = await campaignsRepo.listEnrollments(id);
       await Promise.all(
         enrollments
@@ -547,8 +629,14 @@ export default function NewCampaignWizardPage() {
       const id = await persist(target);
       after?.(id);
     } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to save the campaign.";
+      // LNK-03: the server guard's refusal names the missing provider;
+      // surface it verbatim so the user knows exactly what to fix.
       setSaveError(
-        err instanceof Error ? err.message : "Failed to save the campaign."
+        message.includes("linkedin_provider_required")
+          ? `Launch refused (linkedin_provider_required): ${message}`
+          : message
       );
     } finally {
       setIsSaving(false);
@@ -573,15 +661,34 @@ export default function NewCampaignWizardPage() {
   };
 
   const handleLaunch = () => {
-    if (!campaignName.trim()) {
-      setCurrentStep(1);
-      setStepError("A campaign name is required to launch.");
+    // WF-05: every blocker is listed inline on step 4 before any
+    // save is attempted — name, empty steps/content, missing email
+    // or LinkedIn account, empty audience, duplicate name.
+    const errors = validateCampaignLaunch({
+      name: campaignName,
+      steps,
+      sender_account_id: linkedinAccount || null,
+      email_account_id: emailAccount || null,
+      enrolledLeadCount: importedLeads.length,
+      existingNames: existingCampaigns
+        .filter((c) => c.id !== campaignId)
+        .map((c) => c.name),
+    });
+    setLaunchErrors(errors);
+    if (errors.length > 0) {
+      if (!campaignName.trim()) setCurrentStep(1);
+      else if (steps.length < 1) setCurrentStep(3);
+      setSaveError(
+        "This campaign cannot launch yet — fix the issues listed above."
+      );
       return;
     }
-    if (steps.length < 1) {
-      setCurrentStep(3);
+    // LNK-03/LNK-09: LinkedIn steps with no connected provider can
+    // never send — refuse up front with the server guard's reason
+    // instead of launching a campaign that would only block.
+    if (linkedinLaunchBlocked) {
       setSaveError(
-        "Add at least one sequence step before launching — a draft can be saved with none."
+        "linkedin_provider_required: this campaign has LinkedIn steps but no LinkedIn provider is connected, so launching would send nothing. Connect an approved LinkedIn provider first, or remove the LinkedIn steps. You can still save it as a draft."
       );
       return;
     }
@@ -956,7 +1063,14 @@ export default function NewCampaignWizardPage() {
                     )}
                   </p>
                   <p className="text-12 font-semibold text-black-200">
-                    Maximum number of LinkedIn actions per day:
+                    Maximum number of LinkedIn actions per day once sending
+                    is possible:
+                  </p>
+                  <p className="text-12 text-amber-300 leading-relaxed">
+                    LinkedIn sending is blocked in this workspace until an
+                    authorized provider is connected — no LinkedIn step
+                    sends today. These caps are the limits that will apply
+                    once a provider is connected.
                   </p>
                   <ul className="space-y-1.5">
                     {WARMUP_LIMIT_ROWS.map((row) => (
@@ -997,7 +1111,14 @@ export default function NewCampaignWizardPage() {
                     on it.
                   </p>
                   <p className="text-12 font-semibold text-black-200">
-                    Maximum number of LinkedIn actions per day:
+                    Maximum number of LinkedIn actions per day once sending
+                    is possible:
+                  </p>
+                  <p className="text-12 text-amber-300 leading-relaxed">
+                    LinkedIn sending is blocked in this workspace until an
+                    authorized provider is connected — no LinkedIn step
+                    sends today. These are the default caps that will apply
+                    once a provider is connected and an account is selected.
                   </p>
                   <ul className="space-y-1.5">
                     {WARMUP_LIMIT_ROWS.map((row) => (
@@ -1164,9 +1285,32 @@ export default function NewCampaignWizardPage() {
       {/* ============================ STEP 4 ============================ */}
       {currentStep === 4 && (
         <div className="space-y-6">
+          {/* LNK-09: when LinkedIn steps cannot send, the warm-up
+              banner's "will go out" promise is false — replace it
+              with a blocking notice. Launch is refused until a
+              provider connects (or the LinkedIn steps are removed);
+              saving as a draft stays available. */}
+          {linkedinLaunchBlocked && (
+            <div
+              className="rounded-2xl border border-rose-500/40 bg-rose-950/20 px-5 py-4"
+              data-testid="wizard-linkedin-blocked-banner"
+            >
+              <p className="text-13 text-rose-100 leading-relaxed">
+                <strong>LinkedIn sending is unavailable — launching will not send.</strong>{" "}
+                This sequence has LinkedIn steps but no LinkedIn provider
+                is connected, so its LinkedIn steps will be held, not
+                consumed — and launching is blocked until a provider is
+                connected or the LinkedIn steps are removed. You can
+                still save this campaign as a draft.
+              </p>
+            </div>
+          )}
           {/* Warm-up disclosure (NOT a block): launching is allowed;
-              the sender's program simply paces the sends. */}
-          {selectedWarmupBinds &&
+              the sender's program simply paces the sends. Shown only
+              when LinkedIn sending is actually available — otherwise
+              the blocking notice above stands alone. */}
+          {!linkedinLaunchBlocked &&
+            selectedWarmupBinds &&
             selectedWarmupStatus === "warming" &&
             selectedLinkedinAccount &&
             selectedWarmupDay !== null && (
@@ -1192,6 +1336,64 @@ export default function NewCampaignWizardPage() {
                 </p>
               </div>
             )}
+          {/* WF-05: launch validation, inline — every blocker listed
+              before launch is attempted. */}
+          {launchValidationErrors.length > 0 && (
+            <div
+              className="rounded-2xl border border-rose-500/40 bg-rose-950/20 px-5 py-4"
+              data-testid="launch-validation-errors"
+            >
+              <p className="text-13 font-semibold text-rose-100">
+                This campaign cannot launch yet:
+              </p>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-12 leading-relaxed text-rose-200/90">
+                {launchValidationErrors.map((e, i) => (
+                  <li key={i}>{e}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {launchErrors.length > 0 && launchValidationErrors.length === 0 && (
+            <div
+              className="rounded-2xl border border-rose-500/40 bg-rose-950/20 px-5 py-4"
+              data-testid="launch-validation-errors"
+            >
+              <p className="text-13 font-semibold text-rose-100">
+                This campaign cannot launch yet:
+              </p>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-12 leading-relaxed text-rose-200/90">
+                {launchErrors.map((e, i) => (
+                  <li key={i}>{e}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {/* WF-17: optional scheduled start. A future start keeps the
+              campaign from sending until then (the executor skips it);
+              the campaign itself becomes active on launch so the
+              scheduled start can take effect without a second action. */}
+          <div className="glass-card p-6 sm:p-8 space-y-2">
+            <h2 className="text-18 font-bold text-white">Schedule</h2>
+            <label
+              htmlFor="scheduled-start"
+              className="block text-12 font-medium text-black-300"
+            >
+              Start sending at (optional)
+            </label>
+            <input
+              id="scheduled-start"
+              type="datetime-local"
+              value={scheduledStartAt}
+              onChange={(e) => setScheduledStartAt(e.target.value)}
+              data-testid="scheduled-start"
+              className="input-field w-72 py-2 text-13"
+            />
+            <p className="text-12 text-black-400">
+              {scheduledStartAt.trim()
+                ? `The campaign will not send anything before ${new Date(scheduledStartAt).toLocaleString()} — the executor skips it until then.`
+                : "Leave empty to start sending on launch."}
+            </p>
+          </div>
           <div className="glass-card p-6 sm:p-8 space-y-4">
             <h2 className="text-18 font-bold text-white">Audience</h2>
 
@@ -1301,9 +1503,11 @@ export default function NewCampaignWizardPage() {
             ) : (
               <>
                 <p className="text-13 text-black-300">
-                  <strong className="text-white">{countSteps(steps)}</strong>{" "}
-                  {countSteps(steps) === 1 ? "step" : "steps"} in the main
-                  flow and its branches:
+                  <strong className="text-white">{steps.length}</strong>{" "}
+                  {steps.length === 1 ? "step" : "steps"} will run
+                  {countSteps(steps) - steps.length > 0 &&
+                    ` (${countSteps(steps) - steps.length} branch step${countSteps(steps) - steps.length === 1 ? " is" : "s are"} stored but never run — condition branches are not evaluated)`}
+                  :
                 </p>
                 <ol className="space-y-2">
                   {steps.map((s, i) => (
@@ -1382,12 +1586,25 @@ export default function NewCampaignWizardPage() {
             <button
               type="button"
               onClick={handleLaunch}
-              disabled={isSaving}
+              disabled={isSaving || linkedinLaunchBlocked}
+              title={
+                linkedinLaunchBlocked
+                  ? "LinkedIn sending is unavailable — connect a LinkedIn provider or remove the LinkedIn steps to launch."
+                  : undefined
+              }
               data-testid="wizard-launch"
               className="inline-flex items-center gap-2 rounded-xl bg-purple-600 hover:bg-purple-500 px-7 py-3 text-14 font-semibold text-white shadow-glow-purple transition-all disabled:opacity-50"
             >
               <Rocket className="h-4 w-4" />
-              <span>{isSaving ? "Launching…" : "Launch campaign"}</span>
+              <span>
+                {isSaving
+                  ? "Launching…"
+                  : scheduledStartAt.trim() &&
+                      !Number.isNaN(new Date(scheduledStartAt).getTime()) &&
+                      new Date(scheduledStartAt).getTime() > Date.now()
+                    ? "Schedule campaign"
+                    : "Launch campaign"}
+              </span>
             </button>
           )}
         </div>

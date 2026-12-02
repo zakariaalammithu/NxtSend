@@ -19,10 +19,13 @@ import { FileSpreadsheet, AlertTriangle, ArrowLeft, Users } from "lucide-react";
 import { getLeadsRepository } from "@/lib/data";
 import {
   LEAD_FIELDS,
+  CSV_IMPORT_CHUNK_SIZE,
+  importLeadsChunked,
   parseCsv,
   processCsvImport,
   suggestColumnMapping,
   type ColumnMapping,
+  type CsvChunkResult,
   type CsvImportResult,
   type LeadFieldKey,
 } from "@/lib/data/csv";
@@ -66,6 +69,9 @@ export function CsvImport({
   // Closely's mapping is per CSV key: header -> lead field key ("" = unmapped).
   const [headerField, setHeaderField] = React.useState<Record<string, string>>({});
   const [result, setResult] = React.useState<CsvImportResult | null>(null);
+  const [createdCount, setCreatedCount] = React.useState<number | null>(null);
+  const [chunkResults, setChunkResults] = React.useState<CsvChunkResult[]>([]);
+  const [importProgress, setImportProgress] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [isImporting, setIsImporting] = React.useState(false);
   const [dragOver, setDragOver] = React.useState(false);
@@ -90,6 +96,9 @@ export function CsvImport({
     setRows([]);
     setHeaderField({});
     setResult(null);
+    setCreatedCount(null);
+    setChunkResults([]);
+    setImportProgress(null);
     setError(null);
     setIsImporting(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
@@ -162,9 +171,65 @@ export function CsvImport({
         existingLeads.map((l) => l.email ?? ""),
         existingLeads.map((l) => l.linkedin_url ?? "")
       );
+      // SEC-15: pre-flight the plan quota before inserting — the
+      // repository enforces again at insert time (importLeads throws
+      // PlanLimitError per chunk), so this is the friendly early
+      // error, not the only check. A race between this check and the
+      // insert is still refused by the repository.
+      if (importResult.leads.length > 0) {
+        const quota = await leadsRepo.getLeadQuota(workspaceId);
+        if (importResult.leads.length > quota.remaining) {
+          setError(
+            `Your ${quota.plan} plan allows ${quota.limit.toLocaleString()} leads ` +
+              `(${quota.used.toLocaleString()} used). This file would add ` +
+              `${importResult.leads.length.toLocaleString()} new leads, but only ` +
+              `${quota.remaining.toLocaleString()} slot${quota.remaining === 1 ? "" : "s"} remain. ` +
+              `Import fewer leads or upgrade your plan — nothing was imported.`
+          );
+          setIsImporting(false);
+          return;
+        }
+      }
+      // PERF-03: write in bounded batches (250 rows) with a
+      // per-batch result — one failed batch is reported, not hidden,
+      // and never discards the batches that succeeded.
       let created: Lead[] = [];
       if (importResult.leads.length > 0) {
-        created = await leadsRepo.importLeads(workspaceId, importResult.leads);
+        const totalChunks = Math.ceil(
+          importResult.leads.length / CSV_IMPORT_CHUNK_SIZE
+        );
+        setImportProgress(
+          totalChunks > 1
+            ? `Importing batch 1 of ${totalChunks}…`
+            : "Importing…"
+        );
+        // Progress updates between batches (state updates are batched
+        // per await, so the label advances as each batch lands).
+        const { created: made, chunks } = await importLeadsChunked(
+          async (chunk) => {
+            const done = await leadsRepo.importLeads(workspaceId, chunk);
+            setImportProgress((prev) => {
+              const m = prev?.match(/batch (\d+) of (\d+)/);
+              if (!m) return prev;
+              const next = Math.min(Number(m[1]) + 1, Number(m[2]));
+              return `Importing batch ${next} of ${m[2]}…`;
+            });
+            return done;
+          },
+          importResult.leads
+        );
+        created = made;
+        setChunkResults(chunks);
+        setCreatedCount(made.length);
+        setImportProgress(null);
+        const failedChunks = chunks.filter((c) => c.error);
+        if (failedChunks.length > 0) {
+          setError(
+            `${failedChunks.length} batch(es) failed to save (${failedChunks
+              .map((c) => `batch ${c.chunkIndex + 1}: ${c.error}`)
+              .join("; ")}). The other batches were saved.`
+          );
+        }
       }
       setResult(importResult);
       setStage("done");
@@ -336,7 +401,9 @@ export function CsvImport({
           <h4 className="text-14 font-semibold text-white">Import summary</h4>
           <div className="grid grid-cols-3 gap-3 text-center">
             <div className="rounded-xl bg-emerald-950/30 border border-emerald-500/30 p-3">
-              <div className="text-20 font-bold text-emerald-300">{result.leads.length}</div>
+              <div className="text-20 font-bold text-emerald-300">
+                {createdCount ?? result.leads.length}
+              </div>
               <div className="text-11 text-black-300">Added</div>
             </div>
             <div className="rounded-xl bg-amber-950/30 border border-amber-500/30 p-3">
@@ -366,6 +433,23 @@ export function CsvImport({
                 {result.duplicates.length > 10 && (
                   <li>…and {result.duplicates.length - 10} more</li>
                 )}
+              </ul>
+            </div>
+          )}
+
+          {chunkResults.some((c) => c.error) && (
+            <div>
+              <h5 className="text-12 font-semibold text-rose-300 mb-1">
+                Batches that failed to save:
+              </h5>
+              <ul className="text-12 text-black-300 space-y-0.5 max-h-28 overflow-y-auto">
+                {chunkResults
+                  .filter((c) => c.error)
+                  .map((c) => (
+                    <li key={c.chunkIndex}>
+                      Batch {c.chunkIndex + 1} ({c.attempted} rows): {c.error}
+                    </li>
+                  ))}
               </ul>
             </div>
           )}
@@ -435,7 +519,7 @@ export function CsvImport({
                   : "Map First Name and an Email or LinkedIn URL column first"
               }
             >
-              {isImporting ? "Importing…" : "Validate & Import"}
+              {isImporting ? importProgress ?? "Importing…" : "Validate & Import"}
             </button>
           )}
         </div>

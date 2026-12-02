@@ -10,10 +10,13 @@
  *   like a real product inside the browser. Clearly demo data.
  */
 
-import type { Lead } from "@/types";
+import type { Lead, PlanType } from "@/types";
 import { createClient } from "@/lib/supabase/client";
 import { MOCK_LEADS } from "@/lib/db/mock/data";
 import { generateId } from "@/lib/utils";
+import { enforcePlanLimit } from "@/lib/billing/limits";
+import { resolveWorkspaceEntitlement } from "@/lib/billing/entitlement";
+import { PLAN_CATALOG } from "@/lib/billing/plans";
 import { getDataMode, type DataMode } from "./mode";
 import { withLeadWebhookEvents } from "./webhook-emission";
 import { loadDemoCollection, saveDemoCollection } from "./demo-store";
@@ -25,25 +28,80 @@ export interface CreateLeadInput extends NewLeadInput {
   status?: Lead["status"];
 }
 
+/** WF-10: result of a batched tag operation — how many leads were
+ *  actually changed and how many failed (with their ids when known).
+ *  A single-statement RPC either applies to all matches or none, so
+ *  `failed` is 0 on the RPC path; the per-lead fallback path reports
+ *  real partial failures instead of silently half-applying. */
+export interface TagOperationResult {
+  applied: number;
+  failed: number;
+  failedIds?: string[];
+}
+
+/** WF-18: sort keys for the leads list. */
+export type LeadSortKey =
+  | "created_at"
+  | "first_name"
+  | "last_name"
+  | "company"
+  | "email"
+  | "status";
+
+export interface ListLeadsPageOptions {
+  page?: number;
+  pageSize?: number;
+  sortBy?: LeadSortKey;
+  sortDir?: "asc" | "desc";
+  /** Case-insensitive substring match on name / email / company. */
+  search?: string;
+  /** Exact company match (WF-18/UI-30 company filter). */
+  company?: string;
+}
+
+export interface LeadsPage {
+  leads: Lead[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
 export interface LeadsRepository {
   readonly mode: DataMode;
   listLeads(workspaceId: string): Promise<Lead[]>;
+  /** WF-18/UI-27: server-side pagination + sorting + filtering. */
+  listLeadsPage(
+    workspaceId: string,
+    opts?: ListLeadsPageOptions
+  ): Promise<LeadsPage>;
   createLead(workspaceId: string, input: CreateLeadInput): Promise<Lead>;
   updateLead(id: string, patch: Partial<Lead>): Promise<Lead>;
   deleteLead(id: string): Promise<void>;
   deleteLeads(ids: string[]): Promise<void>;
   importLeads(workspaceId: string, inputs: NewLeadInput[]): Promise<Lead[]>;
+  /**
+   * SEC-15: the workspace's live lead quota (effective plan, limit,
+   * used, remaining). The CSV import UI pre-flights against this
+   * before calling importLeads; importLeads enforces again at insert
+   * time, so a race between check and insert is still refused.
+   */
+  getLeadQuota(workspaceId: string): Promise<{
+    plan: PlanType;
+    limit: number;
+    used: number;
+    remaining: number;
+  }>;
   /** Distinct tags across the workspace's leads (tags are the list model). */
   listTags(workspaceId: string): Promise<string[]>;
   /**
    * Tag/list management (tags ARE the list model in this app — the
    * admin CRM view reads the same tags). Each returns how many leads
-   * were actually changed.
+   * were actually changed and how many failed (WF-10).
    */
-  renameTag(workspaceId: string, from: string, to: string): Promise<number>;
-  deleteTag(workspaceId: string, tag: string): Promise<number>;
-  applyTag(workspaceId: string, leadIds: string[], tag: string): Promise<number>;
-  removeTag(workspaceId: string, leadIds: string[], tag: string): Promise<number>;
+  renameTag(workspaceId: string, from: string, to: string): Promise<TagOperationResult>;
+  deleteTag(workspaceId: string, tag: string): Promise<TagOperationResult>;
+  applyTag(workspaceId: string, leadIds: string[], tag: string): Promise<TagOperationResult>;
+  removeTag(workspaceId: string, leadIds: string[], tag: string): Promise<TagOperationResult>;
 }
 
 /** Trims a tag and rejects empty results — tags are compared exactly after trimming. */
@@ -130,6 +188,45 @@ export async function searchLeads(
   );
 }
 
+/**
+ * WF-18: sorts a lead list by one key. Missing values sort last on
+ * ascending (first on descending is avoided — they always sort last
+ * by treating empty as +Infinity in the chosen direction). Pure and
+ * unit-tested; the Supabase backend sorts in SQL with the same keys.
+ */
+export function sortLeads(
+  leads: Lead[],
+  sortBy: LeadSortKey,
+  sortDir: "asc" | "desc" = "asc"
+): Lead[] {
+  const dir = sortDir === "desc" ? -1 : 1;
+  const valueOf = (l: Lead): string => {
+    switch (sortBy) {
+      case "first_name":
+        return (l.first_name ?? "").toLowerCase();
+      case "last_name":
+        return (l.last_name ?? "").toLowerCase();
+      case "company":
+        return (l.company ?? "").toLowerCase();
+      case "email":
+        return (l.email ?? "").toLowerCase();
+      case "status":
+        return (l.status ?? "").toLowerCase();
+      case "created_at":
+      default:
+        return l.created_at ?? "";
+    }
+  };
+  return [...leads].sort((a, b) => {
+    const av = valueOf(a);
+    const bv = valueOf(b);
+    if (!av && bv) return 1;
+    if (av && !bv) return -1;
+    if (av === bv) return 0;
+    return av < bv ? -dir : dir;
+  });
+}
+
 // ============================================================================
 // Demo backend
 // ============================================================================
@@ -147,6 +244,36 @@ class DemoLeadsRepository implements LeadsRepository {
 
   async listLeads(workspaceId: string): Promise<Lead[]> {
     return this.load().filter((l) => l.workspace_id === workspaceId);
+  }
+
+  async listLeadsPage(
+    workspaceId: string,
+    opts: ListLeadsPageOptions = {}
+  ): Promise<LeadsPage> {
+    const page = Math.max(1, opts.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, opts.pageSize ?? 10));
+    const sortBy = opts.sortBy ?? "created_at";
+    const sortDir = opts.sortDir ?? "desc";
+    let leads = this.load().filter((l) => l.workspace_id === workspaceId);
+    if (opts.search?.trim()) {
+      const q = opts.search.trim().toLowerCase();
+      leads = leads.filter((l) =>
+        `${l.first_name ?? ""} ${l.last_name ?? ""} ${l.email ?? ""} ${l.company ?? ""}`
+          .toLowerCase()
+          .includes(q)
+      );
+    }
+    if (opts.company) {
+      leads = leads.filter((l) => (l.company ?? "") === opts.company);
+    }
+    leads = sortLeads(leads, sortBy, sortDir);
+    const total = leads.length;
+    return {
+      leads: leads.slice((page - 1) * pageSize, page * pageSize),
+      total,
+      page,
+      pageSize,
+    };
   }
 
   async createLead(workspaceId: string, input: CreateLeadInput): Promise<Lead> {
@@ -222,6 +349,21 @@ class DemoLeadsRepository implements LeadsRepository {
     return created;
   }
 
+  async getLeadQuota(workspaceId: string): Promise<{
+    plan: PlanType;
+    limit: number;
+    used: number;
+    remaining: number;
+  }> {
+    // Demo data is explicitly simulated; the demo workspace reads as
+    // the growth plan (see usage.ts DEMO_WORKSPACE_PLAN) and is never
+    // quota-blocked in the demo sandbox.
+    const plan: PlanType = "growth";
+    const limit = PLAN_CATALOG[plan].limits.leads;
+    const used = this.load().filter((l) => l.workspace_id === workspaceId).length;
+    return { plan, limit, used, remaining: Math.max(0, limit - used) };
+  }
+
   async listTags(workspaceId: string): Promise<string[]> {
     const tags = new Set<string>();
     for (const lead of await this.listLeads(workspaceId)) {
@@ -230,7 +372,7 @@ class DemoLeadsRepository implements LeadsRepository {
     return Array.from(tags).sort();
   }
 
-  async renameTag(workspaceId: string, from: string, to: string): Promise<number> {
+  async renameTag(workspaceId: string, from: string, to: string): Promise<TagOperationResult> {
     const target = normalizeTag(to);
     if (!target) throw new Error("Tag name cannot be empty.");
     const leads = this.load();
@@ -242,10 +384,10 @@ class DemoLeadsRepository implements LeadsRepository {
       return { ...lead, tags };
     });
     if (changed > 0) this.save(next);
-    return changed;
+    return { applied: changed, failed: 0 };
   }
 
-  async deleteTag(workspaceId: string, tag: string): Promise<number> {
+  async deleteTag(workspaceId: string, tag: string): Promise<TagOperationResult> {
     const leads = this.load();
     let changed = 0;
     const next = leads.map((lead) => {
@@ -254,10 +396,10 @@ class DemoLeadsRepository implements LeadsRepository {
       return { ...lead, tags: lead.tags.filter((t) => t !== tag) };
     });
     if (changed > 0) this.save(next);
-    return changed;
+    return { applied: changed, failed: 0 };
   }
 
-  async applyTag(workspaceId: string, leadIds: string[], tag: string): Promise<number> {
+  async applyTag(workspaceId: string, leadIds: string[], tag: string): Promise<TagOperationResult> {
     const target = normalizeTag(tag);
     if (!target) throw new Error("Tag name cannot be empty.");
     const wanted = new Set(leadIds);
@@ -271,10 +413,10 @@ class DemoLeadsRepository implements LeadsRepository {
       return { ...lead, tags: [...lead.tags, target] };
     });
     if (changed > 0) this.save(next);
-    return changed;
+    return { applied: changed, failed: 0 };
   }
 
-  async removeTag(workspaceId: string, leadIds: string[], tag: string): Promise<number> {
+  async removeTag(workspaceId: string, leadIds: string[], tag: string): Promise<TagOperationResult> {
     const wanted = new Set(leadIds);
     const leads = this.load();
     let changed = 0;
@@ -286,7 +428,7 @@ class DemoLeadsRepository implements LeadsRepository {
       return { ...lead, tags: lead.tags.filter((t) => t !== tag) };
     });
     if (changed > 0) this.save(next);
-    return changed;
+    return { applied: changed, failed: 0 };
   }
 }
 
@@ -357,7 +499,44 @@ class SupabaseLeadsRepository implements LeadsRepository {
     return (data ?? []).map((r) => rowToLead(r as LeadRow));
   }
 
+  async listLeadsPage(
+    workspaceId: string,
+    opts: ListLeadsPageOptions = {}
+  ): Promise<LeadsPage> {
+    const page = Math.max(1, opts.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, opts.pageSize ?? 10));
+    const sortBy = opts.sortBy ?? "created_at";
+    const ascending = (opts.sortDir ?? "desc") === "asc";
+    let query = this.client()
+      .from("leads")
+      .select("*", { count: "exact" })
+      .eq("workspace_id", workspaceId)
+      .order(sortBy, { ascending, nullsFirst: false });
+    if (opts.search?.trim()) {
+      const q = `%${opts.search.trim().replace(/[%_]/g, "")}%`;
+      query = query.or(
+        `first_name.ilike.${q},last_name.ilike.${q},email.ilike.${q},company.ilike.${q}`
+      );
+    }
+    if (opts.company) {
+      query = query.eq("company", opts.company);
+    }
+    const offset = (page - 1) * pageSize;
+    const { data, count, error } = await query.range(offset, offset + pageSize - 1);
+    if (error) throw new Error(`Failed to load leads: ${error.message}`);
+    return {
+      leads: (data ?? []).map((r) => rowToLead(r as LeadRow)),
+      total: count ?? 0,
+      page,
+      pageSize,
+    };
+  }
+
   async createLead(workspaceId: string, input: CreateLeadInput): Promise<Lead> {
+    // SEC-15: plan quota is enforced server-side before the insert.
+    // The effective plan comes from the subscription row (never from
+    // workspaces.plan — SEC-01) and `used` is a live row count.
+    await this.enforceLeadQuota(workspaceId, 1);
     const row = inputToRow(workspaceId, input);
     if (input.status) row.status = input.status;
     const { data, error } = await this.client()
@@ -400,6 +579,12 @@ class SupabaseLeadsRepository implements LeadsRepository {
 
   async importLeads(workspaceId: string, inputs: NewLeadInput[]): Promise<Lead[]> {
     if (inputs.length === 0) return [];
+    // SEC-15: pre-count + atomic check — the whole batch must fit in
+    // the remaining quota before any row is inserted, so a batch is
+    // never half-imported past the limit. (Not a DB transaction: a
+    // concurrent import racing this one can still overshoot by the
+    // racing batch — see limits.ts.)
+    await this.enforceLeadQuota(workspaceId, inputs.length);
     const rows = inputs.map((i) => inputToRow(workspaceId, i));
     const { data, error } = await this.client()
       .from("leads")
@@ -413,7 +598,51 @@ class SupabaseLeadsRepository implements LeadsRepository {
     return (data ?? []).map((r) => rowToLead(r as LeadRow));
   }
 
+  async getLeadQuota(workspaceId: string): Promise<{
+    plan: PlanType;
+    limit: number;
+    used: number;
+    remaining: number;
+  }> {
+    const supabase = this.client();
+    const { plan } = await resolveWorkspaceEntitlement(supabase, workspaceId);
+    const used = await this.countLeads(workspaceId);
+    const limit = PLAN_CATALOG[plan].limits.leads;
+    return { plan, limit, used, remaining: Math.max(0, limit - used) };
+  }
+
+  /** SEC-15: throws PlanLimitError when the quota would be exceeded. */
+  private async enforceLeadQuota(
+    workspaceId: string,
+    additional: number
+  ): Promise<void> {
+    const supabase = this.client();
+    await enforcePlanLimit({
+      metric: "leads",
+      additional,
+      resolvePlan: async () =>
+        (await resolveWorkspaceEntitlement(supabase, workspaceId)).plan,
+      countUsed: () => this.countLeads(workspaceId),
+    });
+  }
+
+  private async countLeads(workspaceId: string): Promise<number> {
+    const { count, error } = await this.client()
+      .from("leads")
+      .select("id", { count: "exact", head: true })
+      .eq("workspace_id", workspaceId);
+    if (error) throw new Error(`Failed to check lead quota: ${error.message}`);
+    return count ?? 0;
+  }
+
   async listTags(workspaceId: string): Promise<string[]> {
+    // WF-10: distinct tags from one aggregate RPC — no full lead read.
+    const { data, error } = await this.client().rpc("list_workspace_tags", {
+      p_workspace_id: workspaceId,
+    });
+    if (!error && Array.isArray(data)) {
+      return (data as string[]).sort();
+    }
     const leads = await this.listLeads(workspaceId);
     const tags = new Set<string>();
     for (const lead of leads) {
@@ -422,55 +651,105 @@ class SupabaseLeadsRepository implements LeadsRepository {
     return Array.from(tags).sort();
   }
 
-  async renameTag(workspaceId: string, from: string, to: string): Promise<number> {
+  /**
+   * WF-10: one batched RPC per tag operation (migration 041). When
+   * the RPC does not exist yet (041 not applied), falls back to a
+   * per-lead loop that still reports applied/failed accurately —
+   * a mid-loop failure is surfaced, never silently half-applied.
+   */
+  private async batchedTagRpc(
+    fn: string,
+    args: Record<string, unknown>
+  ): Promise<number | null> {
+    const { data, error } = await this.client().rpc(fn, args);
+    if (!error) return typeof data === "number" ? data : 0;
+    const message = error.message ?? "";
+    const missing =
+      message.includes(fn) ||
+      message.includes("Could not find the function") ||
+      message.includes("PGRST202") ||
+      /does not exist/i.test(message);
+    if (!missing) throw new Error(`Tag operation failed: ${message}`);
+    return null;
+  }
+
+  private async fallbackTagLoop(
+    workspaceId: string,
+    targets: Lead[],
+    patchFor: (lead: Lead) => { tags: string[] }
+  ): Promise<TagOperationResult> {
+    let applied = 0;
+    const failedIds: string[] = [];
+    for (const lead of targets) {
+      try {
+        await this.updateLead(lead.id, patchFor(lead));
+        applied++;
+      } catch {
+        failedIds.push(lead.id);
+      }
+    }
+    return { applied, failed: failedIds.length, failedIds };
+  }
+
+  async renameTag(workspaceId: string, from: string, to: string): Promise<TagOperationResult> {
     const target = normalizeTag(to);
     if (!target) throw new Error("Tag name cannot be empty.");
+    const applied = await this.batchedTagRpc("rename_workspace_tag", {
+      p_workspace_id: workspaceId,
+      p_from: from,
+      p_to: target,
+    });
+    if (applied !== null) return { applied, failed: 0 };
     const leads = (await this.listLeads(workspaceId)).filter((l) => l.tags.includes(from));
-    let changed = 0;
-    for (const lead of leads) {
-      const tags = Array.from(new Set(lead.tags.map((t) => (t === from ? target : t))));
-      await this.updateLead(lead.id, { tags });
-      changed++;
-    }
-    return changed;
+    return this.fallbackTagLoop(workspaceId, leads, (lead) => ({
+      tags: Array.from(new Set(lead.tags.map((t) => (t === from ? target : t)))),
+    }));
   }
 
-  async deleteTag(workspaceId: string, tag: string): Promise<number> {
+  async deleteTag(workspaceId: string, tag: string): Promise<TagOperationResult> {
+    const applied = await this.batchedTagRpc("delete_workspace_tag", {
+      p_workspace_id: workspaceId,
+      p_tag: tag,
+    });
+    if (applied !== null) return { applied, failed: 0 };
     const leads = (await this.listLeads(workspaceId)).filter((l) => l.tags.includes(tag));
-    let changed = 0;
-    for (const lead of leads) {
-      await this.updateLead(lead.id, { tags: lead.tags.filter((t) => t !== tag) });
-      changed++;
-    }
-    return changed;
+    return this.fallbackTagLoop(workspaceId, leads, (lead) => ({
+      tags: lead.tags.filter((t) => t !== tag),
+    }));
   }
 
-  async applyTag(workspaceId: string, leadIds: string[], tag: string): Promise<number> {
+  async applyTag(workspaceId: string, leadIds: string[], tag: string): Promise<TagOperationResult> {
     const target = normalizeTag(tag);
     if (!target) throw new Error("Tag name cannot be empty.");
+    const applied = await this.batchedTagRpc("apply_tag_to_leads", {
+      p_workspace_id: workspaceId,
+      p_lead_ids: leadIds,
+      p_tag: target,
+    });
+    if (applied !== null) return { applied, failed: 0 };
     const wanted = new Set(leadIds);
     const leads = (await this.listLeads(workspaceId)).filter(
       (l) => wanted.has(l.id) && !l.tags.includes(target)
     );
-    let changed = 0;
-    for (const lead of leads) {
-      await this.updateLead(lead.id, { tags: [...lead.tags, target] });
-      changed++;
-    }
-    return changed;
+    return this.fallbackTagLoop(workspaceId, leads, (lead) => ({
+      tags: [...lead.tags, target],
+    }));
   }
 
-  async removeTag(workspaceId: string, leadIds: string[], tag: string): Promise<number> {
+  async removeTag(workspaceId: string, leadIds: string[], tag: string): Promise<TagOperationResult> {
+    const applied = await this.batchedTagRpc("remove_tag_from_leads", {
+      p_workspace_id: workspaceId,
+      p_lead_ids: leadIds,
+      p_tag: tag,
+    });
+    if (applied !== null) return { applied, failed: 0 };
     const wanted = new Set(leadIds);
     const leads = (await this.listLeads(workspaceId)).filter(
       (l) => wanted.has(l.id) && l.tags.includes(tag)
     );
-    let changed = 0;
-    for (const lead of leads) {
-      await this.updateLead(lead.id, { tags: lead.tags.filter((t) => t !== tag) });
-      changed++;
-    }
-    return changed;
+    return this.fallbackTagLoop(workspaceId, leads, (lead) => ({
+      tags: lead.tags.filter((t) => t !== tag),
+    }));
   }
 }
 

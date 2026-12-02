@@ -2,9 +2,9 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { ArrowLeft, Play, Pause, Archive, Target, Users, MessageSquare, Mail, Linkedin, CheckCircle2, Pencil, Save, X } from "lucide-react";
-import { DemoBanner, Badge } from "@/components/ui";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowLeft, Play, Pause, Archive, Target, Users, MessageSquare, Mail, Linkedin, CheckCircle2, Pencil, Save, X, Copy, Trash2 } from "lucide-react";
+import { DemoBanner, Badge, Modal } from "@/components/ui";
 import { StatsCard } from "@/components/dashboard/StatsCard";
 import {
   getAccountsRepository,
@@ -19,6 +19,10 @@ import {
   type EnrollmentRecord,
 } from "@/lib/data";
 import { getUserSettingsRepository } from "@/lib/data/user-settings";
+import {
+  getCampaignScheduledStartAt,
+  isCampaignScheduledInFuture,
+} from "@/lib/data/campaigns";
 import { SequenceBuilder } from "@/components/dashboard/sequence/SequenceBuilder";
 import {
   campaignStepToDraft,
@@ -60,8 +64,12 @@ function AnalyticsTile({
   );
 }
 
+/** WF-20: enrollments load one page at a time, never all at once. */
+const ENROLLMENTS_PAGE_SIZE = 25;
+
 export default function CampaignDetailPage() {
   const params = useParams();
+  const router = useRouter();
   const id = params?.id as string;
 
   const campaignsRepo = React.useMemo(() => getCampaignsRepository(), []);
@@ -80,6 +88,12 @@ export default function CampaignDetailPage() {
   const [steps, setSteps] = React.useState<CampaignStep[]>([]);
   const [activity, setActivity] = React.useState<ActivityEntry[]>([]);
   const [enrollments, setEnrollments] = React.useState<EnrollmentRecord[]>([]);
+  const [enrollmentTotal, setEnrollmentTotal] = React.useState(0);
+  const [enrollmentsLoadingMore, setEnrollmentsLoadingMore] = React.useState(false);
+  // UI-20: delete (with confirmation) + duplicate.
+  const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
+  const [isDeleting, setIsDeleting] = React.useState(false);
+  const [isDuplicating, setIsDuplicating] = React.useState(false);
   const [stats, setStats] = React.useState<CampaignStats | null>(null);
   const [leadsById, setLeadsById] = React.useState<Map<string, Lead>>(new Map());
   const [isLoading, setIsLoading] = React.useState(true);
@@ -194,12 +208,13 @@ export default function CampaignDetailPage() {
 
   const loadAll = React.useCallback(
     async (ws: string, campaignId: string) => {
-      const [camp, stepRows, activityRows, enrollmentRows, leadRows] =
+      const [camp, stepRows, activityRows, enrollmentRows, enrollmentCount, leadRows] =
         await Promise.all([
           campaignsRepo.getCampaign(ws, campaignId),
           campaignsRepo.getCampaignSteps(campaignId),
           campaignsRepo.listActivity(ws, campaignId),
-          campaignsRepo.listEnrollments(campaignId),
+          campaignsRepo.listEnrollments(campaignId, { limit: ENROLLMENTS_PAGE_SIZE }),
+          campaignsRepo.countEnrollments(campaignId),
           leadsRepo.listLeads(ws),
         ]);
       if (!camp) {
@@ -228,6 +243,7 @@ export default function CampaignDetailPage() {
       setSteps(stepRows);
       setActivity(activityRows);
       setEnrollments(enrollmentRows);
+      setEnrollmentTotal(enrollmentCount);
       setLeadsById(new Map(leadRows.map((l) => [l.id, l])));
       // Honest stats for the Overview cards + Analytics tab, derived
       // from this campaign's enrollments, messages and step executions.
@@ -291,6 +307,60 @@ export default function CampaignDetailPage() {
       setActionError(
         err instanceof Error ? err.message : "Failed to change the campaign status."
       );
+    }
+  };
+
+  const loadMoreEnrollments = async () => {
+    if (!id || enrollmentsLoadingMore) return;
+    setEnrollmentsLoadingMore(true);
+    setActionError(null);
+    try {
+      const next = await campaignsRepo.listEnrollments(id, {
+        limit: ENROLLMENTS_PAGE_SIZE,
+        offset: enrollments.length,
+      });
+      setEnrollments((prev) => [...prev, ...next]);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to load more enrollments."
+      );
+    } finally {
+      setEnrollmentsLoadingMore(false);
+    }
+  };
+
+  // UI-20: Delete (with confirmation — steps, enrollments and
+  // activity are removed with the campaign) + Duplicate (draft copy).
+  const handleDelete = async () => {
+    if (!workspaceId || !campaign) return;
+    setIsDeleting(true);
+    setActionError(null);
+    try {
+      await campaignsRepo.deleteCampaign(workspaceId, campaign.id);
+      router.push("/dashboard/campaigns");
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to delete the campaign."
+      );
+      setShowDeleteConfirm(false);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDuplicate = async () => {
+    if (!workspaceId || !campaign) return;
+    setIsDuplicating(true);
+    setActionError(null);
+    try {
+      const copy = await campaignsRepo.duplicateCampaign(workspaceId, campaign.id);
+      router.push(`/dashboard/campaigns/${copy.id}`);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to duplicate the campaign."
+      );
+    } finally {
+      setIsDuplicating(false);
     }
   };
 
@@ -409,8 +479,10 @@ export default function CampaignDetailPage() {
                 status === "active"
                   ? "green"
                   : status === "paused"
-                  ? "yellow"
-                  : "red"
+                    ? "yellow"
+                    : status === "scheduled"
+                      ? "blue"
+                      : "red"
               }
             >
               {status.toUpperCase()}
@@ -463,8 +535,63 @@ export default function CampaignDetailPage() {
             <Archive className="h-4 w-4" />
             <span>Archive</span>
           </button>
+
+          <button
+            type="button"
+            onClick={handleDuplicate}
+            disabled={isDuplicating}
+            data-testid="campaign-duplicate"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-black-800 hover:bg-black-700 border border-black-600 px-4 py-2 text-13 font-medium text-black-200 hover:text-white transition-colors disabled:opacity-50"
+          >
+            <Copy className="h-4 w-4" />
+            <span>{isDuplicating ? "Duplicating…" : "Duplicate"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowDeleteConfirm(true)}
+            data-testid="campaign-delete"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-950/30 px-4 py-2 text-13 font-medium text-rose-300 hover:bg-rose-950/50 transition-colors"
+          >
+            <Trash2 className="h-4 w-4" />
+            <span>Delete</span>
+          </button>
         </div>
       </div>
+
+      {/* UI-20: delete confirmation */}
+      <Modal
+        open={showDeleteConfirm}
+        onClose={() => setShowDeleteConfirm(false)}
+        title={`Delete "${campaign.name}"?`}
+        description="This permanently removes the campaign, its sequence steps, its enrollments and its activity log. Messages already sent are kept as history. This cannot be undone."
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setShowDeleteConfirm(false)}
+              className="rounded-xl bg-black-800 px-4 py-2 text-13 font-medium text-white border border-black-600 hover:bg-black-700"
+            >
+              Keep campaign
+            </button>
+            <button
+              type="button"
+              onClick={handleDelete}
+              disabled={isDeleting}
+              data-testid="confirm-campaign-delete"
+              className="rounded-xl bg-rose-600 px-4 py-2 text-13 font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+            >
+              {isDeleting ? "Deleting…" : "Delete campaign"}
+            </button>
+          </>
+        }
+      >
+        <p className="text-13 text-black-300">
+          {enrollmentTotal} enrolled lead(s) and {steps.length} step(s) will be
+          removed with this campaign.
+        </p>
+      </Modal>
 
       {/* Edit panel */}
       {isEditing && (
@@ -566,10 +693,11 @@ export default function CampaignDetailPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4.5">
             <StatsCard
               label="Enrolled Leads"
-              value={enrollments.length}
+              value={enrollmentTotal}
               icon={Users}
               sublabel="recorded enrollments"
               isDemo={isDemo}
+              href="/dashboard/leads"
             />
             <StatsCard
               label="In Progress"
@@ -591,7 +719,84 @@ export default function CampaignDetailPage() {
               icon={MessageSquare}
               sublabel="inbound replies recorded"
               isDemo={isDemo}
+              href="/dashboard/inbox"
             />
+          </div>
+
+          {/* UI-20: live execution status — what is happening right
+              now, not a static snapshot. Scheduled campaigns say so
+              plainly (WF-17); stopped/failed counts come from the real
+              stats, never estimates. */}
+          <div className="glass-card p-6 space-y-3" data-testid="execution-status-panel">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <h3 className="text-16 font-semibold text-white">Live Execution Status</h3>
+              <Badge
+                variant={
+                  status === "active"
+                    ? "green"
+                    : status === "paused"
+                    ? "yellow"
+                    : "red"
+                }
+              >
+                {status.toUpperCase()}
+              </Badge>
+            </div>
+            {isCampaignScheduledInFuture(campaign) ? (
+              <p className="text-13 text-amber-300">
+                Scheduled — this campaign will not send anything before{" "}
+                {new Date(
+                  getCampaignScheduledStartAt(campaign) as string
+                ).toLocaleString()}
+                . The executor skips it until then.
+              </p>
+            ) : status === "active" ? (
+              <p className="text-13 text-black-300">
+                Active — the background worker advances due enrollments as
+                their step delays come due.
+              </p>
+            ) : (
+              <p className="text-13 text-black-300">
+                Not running — the campaign is {status}. Resume it to let the
+                worker advance due enrollments.
+              </p>
+            )}
+            {stats && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                <div className="rounded-xl bg-black-800/80 border border-black-700 p-3">
+                  <span className="block text-11 text-black-400">In progress</span>
+                  <span className="block text-18 font-semibold text-white">{stats.enrollments.inProgress}</span>
+                </div>
+                <div className="rounded-xl bg-black-800/80 border border-black-700 p-3">
+                  <span className="block text-11 text-black-400">Completed</span>
+                  <span className="block text-18 font-semibold text-white">{stats.enrollments.completed}</span>
+                </div>
+                <div className="rounded-xl bg-black-800/80 border border-black-700 p-3">
+                  <span className="block text-11 text-black-400">Stopped</span>
+                  <span className="block text-18 font-semibold text-white">{stats.enrollments.stopped}</span>
+                </div>
+                <div className="rounded-xl bg-black-800/80 border border-black-700 p-3">
+                  <span className="block text-11 text-black-400">Failed executions</span>
+                  <span className="block text-18 font-semibold text-white">{stats.executions.failed}</span>
+                </div>
+              </div>
+            )}
+            {stats && (
+              <p className="text-12 text-black-400">
+                Step executions: {stats.executions.sent} sent ·{" "}
+                {stats.executions.simulated} simulated ·{" "}
+                {stats.executions.skipped} skipped ·{" "}
+                {stats.executions.stopped} stopped ·{" "}
+                {stats.executions.executed} wait/condition ·{" "}
+                {stats.executions.failed} failed.
+              </p>
+            )}
+            {execSummary && (
+              <p className="text-12 text-black-400">
+                Last demo run: scanned {execSummary.scanned} enrollment(s),{" "}
+                {execSummary.due} due, {execSummary.errors} error(s).
+              </p>
+            )}
           </div>
 
           {/* Sequence execution — the executor (src/lib/executor)
@@ -767,7 +972,7 @@ export default function CampaignDetailPage() {
               Enrolled Leads in this Sequence
             </h3>
             <span className="text-12 text-black-400">
-              Showing {enrollments.length} enrolled lead(s)
+              Showing {enrollments.length} of {enrollmentTotal} enrolled lead(s)
             </span>
           </div>
 
@@ -812,6 +1017,21 @@ export default function CampaignDetailPage() {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+          {enrollments.length > 0 && enrollments.length < enrollmentTotal && (
+            <div className="p-4 border-t border-black-700/80 flex justify-center">
+              <button
+                type="button"
+                onClick={loadMoreEnrollments}
+                disabled={enrollmentsLoadingMore}
+                data-testid="load-more-enrollments"
+                className="rounded-xl bg-black-800 hover:bg-black-700 border border-black-600 px-4 py-2 text-13 font-medium text-white disabled:opacity-50"
+              >
+                {enrollmentsLoadingMore
+                  ? "Loading…"
+                  : `Load more (${enrollmentTotal - enrollments.length} remaining)`}
+              </button>
             </div>
           )}
         </div>

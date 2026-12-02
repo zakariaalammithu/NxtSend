@@ -13,7 +13,12 @@ import {
   Users,
 } from "lucide-react";
 import { DemoBanner, Badge, Button, Spinner } from "@/components/ui";
-import { getLeadsRepository, resolveWorkspaceId } from "@/lib/data";
+import {
+  getCampaignsRepository,
+  getLeadsRepository,
+  resolveWorkspaceId,
+} from "@/lib/data";
+import type { Campaign } from "@/types";
 import {
   parseIcpDescription,
   filterLeads,
@@ -40,6 +45,7 @@ function leadDisplayName(lead: Lead): string {
 
 export default function LeadFinderPage() {
   const leadsRepo = React.useMemo(() => getLeadsRepository(), []);
+  const campaignsRepo = React.useMemo(() => getCampaignsRepository(), []);
   const isDemo = leadsRepo.mode === "demo";
 
   const [workspaceId, setWorkspaceId] = React.useState<string | null>(null);
@@ -58,7 +64,13 @@ export default function LeadFinderPage() {
   const [tagName, setTagName] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
   const [saveMessage, setSaveMessage] = React.useState<string | null>(null);
-  const [campaignTag, setCampaignTag] = React.useState<string | null>(null);
+  // UI-19: real enrolment — the campaigns to enroll into, the
+  // selected target, and the last enrolment result.
+  const [campaigns, setCampaigns] = React.useState<Campaign[]>([]);
+  const [enrollCampaignId, setEnrollCampaignId] = React.useState("");
+  const [isEnrolling, setIsEnrolling] = React.useState(false);
+  const [enrollMessage, setEnrollMessage] = React.useState<string | null>(null);
+  const [enrolledCampaign, setEnrolledCampaign] = React.useState<Campaign | null>(null);
 
   // Load the workspace's leads once so the search runs over real data.
   React.useEffect(() => {
@@ -73,10 +85,14 @@ export default function LeadFinderPage() {
           }
           return;
         }
-        const leads = await leadsRepo.listLeads(ws);
+        const [leads, campaignRows] = await Promise.all([
+          leadsRepo.listLeads(ws),
+          campaignsRepo.listCampaigns(ws),
+        ]);
         if (cancelled) return;
         setWorkspaceId(ws);
         setAllLeads(leads);
+        setCampaigns(campaignRows);
       } catch (err) {
         if (!cancelled) {
           setLoadError(
@@ -90,12 +106,13 @@ export default function LeadFinderPage() {
     return () => {
       cancelled = true;
     };
-  }, [leadsRepo]);
+  }, [leadsRepo, campaignsRepo]);
 
   const runSearch = () => {
     setSearchError(null);
     setSaveMessage(null);
-    setCampaignTag(null);
+    setEnrollMessage(null);
+    setEnrolledCampaign(null);
     const trimmed = description.trim();
     if (!trimmed) {
       setSearchError("Describe your ideal buyer first — for example, the text below.");
@@ -149,14 +166,15 @@ export default function LeadFinderPage() {
     setIsSaving(true);
     setSearchError(null);
     try {
-      const changed = await leadsRepo.applyTag(
+      const result = await leadsRepo.applyTag(
         workspaceId,
         selectedLeads.map((l) => l.id),
         tag
       );
       setSaveMessage(
-        changed > 0
-          ? `Saved ${changed} lead${changed === 1 ? "" : "s"} to list "${tag}".`
+        result.applied > 0
+          ? `Saved ${result.applied} lead${result.applied === 1 ? "" : "s"} to list "${tag}".` +
+            (result.failed > 0 ? ` ${result.failed} failed.` : "")
           : `Those leads already carry the tag "${tag}" — nothing changed.`
       );
       return tag;
@@ -174,9 +192,44 @@ export default function LeadFinderPage() {
     await applyListTag();
   };
 
+  /**
+   * UI-19: REAL enrolment — the selected leads are enrolled into the
+   * chosen campaign through the campaigns repository (the same call
+   * the Leads page's "Enroll in Campaign" uses). This used to only
+   * apply a tag and tell the user to enroll manually.
+   */
   const handleAddToCampaign = async () => {
-    const tag = await applyListTag();
-    if (tag) setCampaignTag(tag);
+    if (!workspaceId) return;
+    const campaign = campaigns.find((c) => c.id === enrollCampaignId);
+    if (!campaign) {
+      setSearchError("Choose a campaign to enroll these leads into.");
+      return;
+    }
+    if (selectedLeads.length === 0) {
+      setSearchError("Select at least one lead to enroll.");
+      return;
+    }
+    setIsEnrolling(true);
+    setSearchError(null);
+    setEnrollMessage(null);
+    try {
+      const { enrolled, skipped } = await campaignsRepo.enrollLeads(
+        workspaceId,
+        campaign.id,
+        selectedLeads.map((l) => l.id)
+      );
+      setEnrolledCampaign(campaign);
+      setEnrollMessage(
+        `Enrolled ${enrolled} lead${enrolled === 1 ? "" : "s"} into "${campaign.name}"` +
+          (skipped > 0 ? ` — ${skipped} already enrolled, skipped.` : ".")
+      );
+    } catch (err) {
+      setSearchError(
+        err instanceof Error ? err.message : "Could not enroll the leads."
+      );
+    } finally {
+      setIsEnrolling(false);
+    }
   };
 
   const criteriaChips: { label: string; values: string[] }[] = parsed
@@ -429,17 +482,41 @@ export default function LeadFinderPage() {
                 >
                   Save as list
                 </Button>
+                <select
+                  value={enrollCampaignId}
+                  onChange={(e) => setEnrollCampaignId(e.target.value)}
+                  className="rounded-xl border border-black-700 bg-black-800/80 px-3 py-2 text-13 text-white focus:border-purple-500 focus:outline-none"
+                  aria-label="Campaign to enroll into"
+                  data-testid="finder-enroll-campaign"
+                >
+                  <option value="">Choose a campaign…</option>
+                  {campaigns.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.status})
+                    </option>
+                  ))}
+                </select>
                 <Button
                   variant="secondary"
                   size="sm"
                   onClick={handleAddToCampaign}
-                  loading={isSaving}
-                  disabled={selectedLeads.length === 0}
+                  loading={isEnrolling}
+                  disabled={selectedLeads.length === 0 || !enrollCampaignId}
                   leftIcon={<Target className="h-4 w-4" />}
+                  data-testid="finder-add-to-campaign"
                 >
                   Add to campaign
                 </Button>
               </div>
+              {campaigns.length === 0 && (
+                <p className="text-12 text-black-400">
+                  No campaigns exist yet —{" "}
+                  <Link href="/dashboard/campaigns/new" className="text-purple-400 hover:text-purple-300">
+                    create one first
+                  </Link>
+                  , then enroll leads into it from here.
+                </p>
+              )}
               <p className="text-12 text-black-400">
                 Lists in NxtSend are tags: saving applies the tag to the
                 selected leads, so the list shows up in the CRM and in
@@ -451,19 +528,15 @@ export default function LeadFinderPage() {
                   {saveMessage}
                 </p>
               )}
-              {campaignTag && (
-                <div className="rounded-xl bg-purple-600/10 border border-purple-500/30 p-4 flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-13 text-purple-200">
-                    List{" "}
-                    <strong className="text-white">&ldquo;{campaignTag}&rdquo;</strong>{" "}
-                    is ready. Create a campaign and pick the tag{" "}
-                    <strong className="text-white">&ldquo;{campaignTag}&rdquo;</strong>{" "}
-                    as its audience — the new-campaign page does not accept a
-                    tag from a link, so choose it there.
+              {enrollMessage && enrolledCampaign && (
+                <div className="rounded-xl bg-emerald-600/10 border border-emerald-500/30 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-13 text-emerald-200 flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    {enrollMessage}
                   </p>
-                  <Link href="/dashboard/campaigns/new">
+                  <Link href={`/dashboard/campaigns/${enrolledCampaign.id}`}>
                     <Button variant="secondary" size="sm" rightIcon={<ArrowRight className="h-4 w-4" />}>
-                      Create campaign
+                      Open campaign
                     </Button>
                   </Link>
                 </div>

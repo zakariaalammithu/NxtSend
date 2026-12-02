@@ -60,6 +60,7 @@ const INFO_BANNER_KEY = "nxtsend_campaigns_info_dismissed_v1";
 type TabKey = CampaignStatus;
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: "active", label: "Active" },
+  { key: "scheduled", label: "Scheduled" },
   { key: "draft", label: "Drafts" },
   { key: "paused", label: "Paused" },
   { key: "archived", label: "Archived" },
@@ -67,6 +68,7 @@ const TABS: Array<{ key: TabKey; label: string }> = [
 
 const STATUS_DOT: Record<CampaignStatus, string> = {
   active: "bg-emerald-400",
+  scheduled: "bg-sky-400",
   paused: "bg-amber-400",
   draft: "bg-black-400",
   archived: "bg-rose-400",
@@ -202,6 +204,7 @@ export default function CampaignsListPage() {
     if (!raw) return;
     const byLabelOrKey: Record<string, TabKey> = {
       active: "active",
+      scheduled: "scheduled",
       draft: "draft",
       drafts: "draft",
       paused: "paused",
@@ -264,6 +267,7 @@ export default function CampaignsListPage() {
   const tabCounts = React.useMemo(() => {
     const counts: Record<TabKey, number> = {
       active: 0,
+      scheduled: 0,
       draft: 0,
       paused: 0,
       archived: 0,
@@ -841,7 +845,9 @@ export default function CampaignsListPage() {
                                 : "Resume campaign"
                               : camp.status === "draft"
                                 ? "Drafts are not running — launch or duplicate the campaign to activate it"
-                                : "Archived campaigns cannot be resumed"
+                                : camp.status === "scheduled"
+                                  ? "Scheduled campaigns start automatically at their scheduled time"
+                                  : "Archived campaigns cannot be resumed"
                           }
                           onClick={() => void handleToggle(camp)}
                           className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${

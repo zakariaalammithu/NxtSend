@@ -8,7 +8,7 @@
  * a repeated cron tick can never double-execute a logical job.
  */
 
-export const JOB_TYPES = ["follow_up_due", "webhook_retry", "zapier_webhook_retry", "n8n_webhook_retry", "usage_rollup"] as const;
+export const JOB_TYPES = ["follow_up_due", "webhook_retry", "zapier_webhook_retry", "n8n_webhook_retry", "usage_rollup", "campaign_activation"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 
 export type JobStatus = "pending" | "running" | "completed" | "failed" | "skipped";
@@ -42,6 +42,23 @@ export interface JobStore {
   listDueJobs(nowIso: string, limit: number): Promise<JobRecord[]>;
   /** True when a DIFFERENT job with this key already completed. */
   hasCompletedWithKey(idempotencyKey: string, exceptJobId: string): Promise<boolean>;
+  /**
+   * WF-03: atomically claim a due job for execution — flips the row
+   * to `running` (attempts + 1) ONLY when its status is still
+   * `pending` or `failed`. Returns the claimed row, or null when
+   * another worker already claimed it (or it is no longer due).
+   * The Supabase implementation is a single conditional UPDATE …
+   * RETURNING; the in-memory implementation is a synchronous
+   * check-and-set. Callers must treat null as "skip, not an error".
+   */
+  claimJob(id: string): Promise<JobRecord | null>;
+  /**
+   * WF-03 staleness reaper: jobs stuck in `running` whose
+   * `updated_at` is older than `staleBeforeIso` are failed with a
+   * backoff (`run_after` = now + 15 min) so a crashed worker can
+   * never strand a job forever. Returns how many were reclaimed.
+   */
+  reapStaleRunningJobs(nowIso: string, staleBeforeIso: string): Promise<number>;
   updateJob(id: string, patch: Partial<JobRecord>): Promise<void>;
   createRun(jobId: string): Promise<JobRunRecord>;
   finishRun(runId: string, status: JobRunRecord["status"], message: string): Promise<void>;
@@ -116,7 +133,7 @@ export interface JobsContext {
    * `platform` column. The `zapier_webhook_retry` handler uses
    * these when present and falls back to the Zapier-specific
    * methods otherwise; `n8n_webhook_retry` requires them.
-   * Latency honesty (both platforms): the daily 06:00 cron is
+   * Latency honesty (both platforms): the daily 09:00 cron is
    * the retry tick, so a failed delivery may wait up to ~24h
    * for its next attempt.
    */
@@ -156,4 +173,17 @@ export interface JobsContext {
       path: string
     ) => Promise<import("@/lib/email/types").EmailAttachment | null>;
   } | null;
+  /**
+   * WF-17: activates scheduled campaigns whose scheduled_start_at
+   * has arrived. Returns the activated ids plus the campaigns held
+   * back with the reason (e.g. a LinkedIn-step campaign with no
+   * provider connected — the LNK-03 launch guard — stays scheduled
+   * instead of activating into a campaign that could send nothing).
+   * Optional: contexts without campaign access (Demo Mode server
+   * context) omit it and the handler records "skipped".
+   */
+  activateDueScheduledCampaigns?(nowIso: string): Promise<{
+    activated: string[];
+    held: Array<{ id: string; reason: string }>;
+  }>;
 }
